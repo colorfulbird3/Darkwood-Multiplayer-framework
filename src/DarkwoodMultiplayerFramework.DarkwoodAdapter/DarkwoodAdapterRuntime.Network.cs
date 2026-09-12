@@ -171,8 +171,18 @@ public sealed partial class DarkwoodAdapterRuntime
         // SaveManager.onFinishedLoading 不触发（客户端永远卡在加载界面）。
         // 正确路径：保持 loadingGame=true 直接加载章节场景，WorldGenerator.Start
         // 会走 SaveManager.Load() 恢复主机存档世界，完成后回调 onFinishedLoading。
-        global::Core.loadingGame=true;global::Core.loadedGame=true;global::Core.forbidInputs=true;var controller=Singleton<Controller>.Instance;if(controller!=null)controller.buttonsDisabled=true;SaveState.ClientSaveLoadPending=true;
-        LogMessage($"正在切换到章节场景 {(profile.chapter>=2?"chapter2":"chapter1")} 并启动存档恢复（约 2 秒后 WorldGenerator.Start 调度 SaveManager.Load）。");UnityEngine.SceneManagement.SceneManager.LoadScene(profile.chapter>=2?"chapter2":"chapter1");global::Core.mainMenu=false;
+        // ── 远程真机事故修复（LOAD-FIX 二期）：手工 LoadScene 漏掉了 vanilla initNewGame() 的前戏初始化，
+        // 导致新场景 Core.init() 不重跑（coreStarted 仍 true）→ 场景对象依赖缺失 → NRE 洪水
+        // （LocalizedText/Cursor/Journal/ItemMenu）且 WorldGenerator 被销毁。这里按 vanilla initNewGame
+        // 的顺序补齐前戏（coreStarted=false / forbidInputs / buttonsDisabled / unloadTextures / unpause），
+        // 同时保留“提前置 loadingGame=true”的时序策略（避免 WorldGenerator.Start 走生成新世界分支）。
+        global::Core.coreStarted=false;                          // vanilla initNewGame 94982：让 Core.init() 在新场景重跑
+        global::Core.loadingGame=true;global::Core.loadedGame=true;global::Core.forbidInputs=true;
+        var controller=Singleton<Controller>.Instance;
+        if(controller!=null){controller.buttonsDisabled=true;try{controller.unloadTextures();}catch(Exception){}}
+        try{global::Core.unpause();}catch(Exception){}            // vanilla initNewGame 94997：清除暂停/timeScale 冻结
+        SaveState.ClientSaveLoadPending=true;
+        LogMessage($"正在切换到章节场景 {(profile.chapter>=2?"chapter2":"chapter1")} 并启动存档恢复（已补齐 vanilla 前戏：coreStarted=false/unpause；WorldGenerator.Start 将调度 SaveManager.Load）。");UnityEngine.SceneManagement.SceneManager.LoadScene(profile.chapter>=2?"chapter2":"chapter1");global::Core.mainMenu=false;
         }catch(Exception error){FailClient("SAVE_LOAD_FAILED",error);}
     }
 
