@@ -29,7 +29,25 @@ public sealed class Plugin : BaseUnityPlugin
     private void Awake()
     {
         harmony = new Harmony(Guid);
-        harmony.PatchAll(typeof(Plugin).Assembly);
+        // 加固（0.8.9.3-hotfix）：逐 patch 类隔离安装——任何单个 hook（参数名不匹配/目标方法缺失）失败时
+        // 只记错误并继续，绝不再让 PatchAll 抛异常中断整个 Awake（否则后续 AddComponent 全部不执行，
+        // F6 面板/联机功能整体不可用——真机事故根因）。
+        var patched = 0; var failed = 0;
+        foreach (var patchType in typeof(Plugin).Assembly.GetTypes())
+        {
+            try
+            {
+                if (patchType.GetCustomAttributes(typeof(HarmonyPatch), true).Length == 0) continue;
+                harmony.CreateClassProcessor(patchType).Patch();
+                patched++;
+            }
+            catch (Exception error)
+            {
+                failed++;
+                Logger.LogError($"[PATCH] {patchType.Name} 补丁失败（已隔离，插件继续加载）：{error.Message}");
+            }
+        }
+        Logger.LogInfo($"[PATCH] patch 类安装完成：成功 {patched}，失败 {failed}（失败项不影响其余功能）");
         runtimeObject = new GameObject("DarkwoodMultiplayerRebuiltAdapter");
         DontDestroyOnLoad(runtimeObject);
         var runtime = runtimeObject.AddComponent<DarkwoodAdapterRuntime>();

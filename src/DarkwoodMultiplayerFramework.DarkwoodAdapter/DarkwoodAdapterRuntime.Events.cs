@@ -225,14 +225,15 @@ internal static class DarkwoodWorldEventHook
 internal static class DarkwoodFlagHookBool
 {
     private static MethodBase TargetMethod() => AccessTools.Method(typeof(Flags), "setFlag", new[] { typeof(string), typeof(bool) });
-    private static void Postfix(string flag)
+    // Harmony 按 vanilla 参数名绑定：setFlag(string flagName, bool activeModifier) → Postfix 参数必须叫 flagName。
+    private static void Postfix(string flagName)
     {
         if (!DarkwoodAdapterRuntime.IsHostStoryReady()) return;
         try
         {
             var f = Singleton<Flags>.Instance;
             if (f == null) return;
-            DarkwoodAdapterRuntime.Instance?.BroadcastFlagChanged(flag, f.isFlagTrue(flag, 0, (global::EqualsEnum)30));
+            DarkwoodAdapterRuntime.Instance?.BroadcastFlagChanged(flagName, f.isFlagTrue(flagName, 0, (global::EqualsEnum)30));
         }
         catch (Exception) { }
     }
@@ -242,14 +243,14 @@ internal static class DarkwoodFlagHookBool
 internal static class DarkwoodFlagHookInt
 {
     private static MethodBase TargetMethod() => AccessTools.Method(typeof(Flags), "setFlag", new[] { typeof(string), typeof(int) });
-    private static void Postfix(string flag)
+    private static void Postfix(string flagName)
     {
         if (!DarkwoodAdapterRuntime.IsHostStoryReady()) return;
         try
         {
             var f = Singleton<Flags>.Instance;
             if (f == null) return;
-            DarkwoodAdapterRuntime.Instance?.BroadcastFlagChanged(flag, f.getFlagInt(flag));
+            DarkwoodAdapterRuntime.Instance?.BroadcastFlagChanged(flagName, f.getFlagInt(flagName));
         }
         catch (Exception) { }
     }

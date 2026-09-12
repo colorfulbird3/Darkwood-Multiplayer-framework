@@ -242,7 +242,9 @@ internal static class DarkwoodMapMarkerHook
 internal static class DarkwoodDisplayMessageHook
 {
     private static MethodBase TargetMethod() => AccessTools.Method(typeof(global::Core), "displayMessage", new[] { typeof(string), typeof(Transform), typeof(float), typeof(bool) });
-    private static void Postfix(string text, Transform destTransform)
+    // vanilla 签名：displayMessage(string message, Transform destTransform, float longevity, bool trueParent)
+    // —— Harmony 按参数名绑定，Postfix 必须用 message / destTransform。
+    private static void Postfix(string message, Transform destTransform)
     {
         if (!DarkwoodAdapterRuntime.IsHostStoryReady()) return;
         try
@@ -250,7 +252,7 @@ internal static class DarkwoodDisplayMessageHook
             if (destTransform == null) return;                       // 旁白/UI 类气泡暂不跨端（target 语义未定）
             if (destTransform.GetComponent<global::Player>() != null) return; // 玩家自身提示：各端本地
             var t = destTransform.transform != null ? destTransform.transform : destTransform;
-            DarkwoodAdapterRuntime.Instance?.BroadcastPresentation(PresentationKinds.CharacterMessage, $"{t.name}|{t.position.x}|{t.position.z}", text);
+            DarkwoodAdapterRuntime.Instance?.BroadcastPresentation(PresentationKinds.CharacterMessage, $"{t.name}|{t.position.x}|{t.position.z}", message);
         }
         catch (Exception) { }
     }
