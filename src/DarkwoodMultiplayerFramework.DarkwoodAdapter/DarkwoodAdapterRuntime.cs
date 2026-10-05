@@ -233,6 +233,16 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
 
     public void StartHost()
     {
+        // ★坏档安全拦截（远程真机事故）：本进程若曾作为客户端加载过主机世界（everLoadedDmfWorld），
+        // Darkwood 的常驻单例（SaveManager/世界对象/profile）无法在进程内干净换档——继续开主机/存盘会把
+        // 他人世界的数据写进本地存档（真机：两份存档互相污染并损坏）。此处直接拒绝并提示重启。
+        if (everLoadedDmfWorld)
+        {
+            Session.Error = "RESTART_REQUIRED";
+            log?.LogError("已阻止开主机：本进程曾作为客户端加载过主机存档。继续操作会把他人世界写入你的存档（坏档风险）。请完全退出并重启游戏后再开主机。");
+            SetState(ConnectionState.Failed);
+            return;
+        }
         StopNetwork();
         hostSession = new HostHandshakeSession(new TelepathyServerTransport(telepathyPath), Identity);
         hostSession.PeerAccepted += OnPeerAccepted;
