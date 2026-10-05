@@ -112,6 +112,8 @@ public sealed partial class DarkwoodAdapterRuntime
             if(state?.profiles!=null){global::Core.profiles=state.profiles;profile=state.profiles.FirstOrDefault(p=>p!=null&&p.Active);if(profile!=null){global::Core.currentProfile=profile;manager.updateFilePaths();log?.LogWarning("主机档案未激活，已从档案列表恢复当前档案。");}}
         }
         if(profile==null||!profile.Active)throw new InvalidOperationException("Host has no active save profile.");
+        // 防线②：发送存档前先备份本机玩家原档（联机写档出问题可一键恢复）。
+        DarkwoodSaveBackup.BackupActiveProfile(manager.baseSaveDirectory,profile.id,"主机发送存档前");
         // ★存档格式修复（坏档根因）：vanilla 的 SaveManager.Save(bool doJson, …) 第一个参数是 doJson；
         // vanilla 全部保存调用都传 doJson:true（doJson:false 分支写出的是游戏读取器无法解析的旧格式 →
         // 造成 "profs.dat not a valid Base-64 string" 与 "ERROR WHEN LOADING DYNAMIC AND STATIC SAVE!" → 坏档）。

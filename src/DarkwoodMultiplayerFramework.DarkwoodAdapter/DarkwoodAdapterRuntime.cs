@@ -66,6 +66,9 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     public bool HandshakeComplete => clientSession != null && clientSession.HandshakeComplete;
     public string LastNetworkError => clientSession?.LastError ?? string.Empty;
     public string ActiveClientSaveDirectory { get; private set; } = string.Empty;
+    /// <summary>存档保护开关（进程级，不随会话重置）：一旦本进程作为客机联机过，就禁止再写本地存档，
+    /// 直到重启游戏——避免 Darkwood 常驻单例无法换档导致的跨存档污染/坏档（真机事故）。</summary>
+    public bool SaveGuardActive { get; private set; }
     public string ConfiguredAddress => addressConfig?.Value ?? "127.0.0.1";
     public int ConfiguredPort => portConfig?.Value ?? 17777;
     public int ConfiguredPlayerCount => playerCountConfig?.Value ?? 2;
@@ -236,10 +239,10 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         // ★坏档安全拦截（远程真机事故）：本进程若曾作为客户端加载过主机世界（everLoadedDmfWorld），
         // Darkwood 的常驻单例（SaveManager/世界对象/profile）无法在进程内干净换档——继续开主机/存盘会把
         // 他人世界的数据写进本地存档（真机：两份存档互相污染并损坏）。此处直接拒绝并提示重启。
-        if (everLoadedDmfWorld)
+        if (everLoadedDmfWorld || SaveGuardActive)
         {
             Session.Error = "RESTART_REQUIRED";
-            log?.LogError("已阻止开主机：本进程曾作为客户端加载过主机存档。继续操作会把他人世界写入你的存档（坏档风险）。请完全退出并重启游戏后再开主机。");
+            log?.LogError("已阻止开主机：本进程曾作为客机联机/加载过主机存档（存档保护态）。继续操作会把他人世界写入你的存档（坏档风险）。请完全退出并重启游戏后再开主机。");
             SetState(ConnectionState.Failed);
             return;
         }
@@ -276,6 +279,9 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             return;
         }
         StopNetwork();
+        // 存档保护：一旦本进程尝试作为客机联机，就进入保护态（禁止写本地存档），直到重启游戏。
+        // 客机只需要读主机档，任何本地写档都可能把主机世界写进自己的存档（真机坏档事故）。
+        if (!SaveGuardActive) { SaveGuardActive = true; log?.LogInfo("[SAVE-GUARD] 已进入存档保护态：本进程联机期间及其后（重启前）不会写入本地存档。"); }
         clientSession = new ClientHandshakeSession(new TelepathyClientTransport(telepathyPath), Identity);
         clientSession.HandshakeSucceeded += OnHandshakeSucceeded;
         clientSession.HandshakeFailed += OnHandshakeFailed;
