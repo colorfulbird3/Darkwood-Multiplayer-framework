@@ -59,6 +59,10 @@ public enum ProtocolMessageType : ushort
     TrapTriggered = 84,      // v0.9.0（r17）：客户端本地夹子触发（合拢）→ 上报 Host → Host 本体合拢 + 权威广播（双向夹子视觉同步）
     PresentationEvent = 85,  // v0.9.0（P1）：Host→All 通用瞬时表现事件（气泡/地点发现/外部场景/地图标记/受击音等）——
                              // {Kind(byte), TargetId(str), Data(str)}，按 kind 扩展语义，无需再改 wire
+    // Phase 4B：Join CatchUp——把快照生成到客机应用之间的权威变化按 Revision 追赶给正在加入的客机。
+    SnapshotCatchUpBatch = 86,   // Host → Client：一次追赶批次（有序事件 + 合并状态）
+    SnapshotCatchUpApplied = 87, // Client → Host：追赶完成，携带最终水位
+    SnapshotResyncRequest = 88,  // Client → Host：revision 缺口/批次丢失/epoch 不符 → 请求重新快照
     TestControl = 200,               // v0.9.2 TestHarness：仅 TestMode 启用，不影响正式协议兼容
     Error = 255
 }
