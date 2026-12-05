@@ -70,7 +70,12 @@ public readonly struct EntityBindingChunk
 public readonly struct LocalEntityCandidate
 {
     public LocalEntityCandidate(string componentType, long saveableUid, string relativePath, string objectName, float x, float y, float z)
-    { ComponentType = componentType ?? string.Empty; SaveableUid = saveableUid; RelativePath = relativePath ?? string.Empty; ObjectName = objectName ?? string.Empty; X = x; Y = y; Z = z; }
+        : this(0, componentType, saveableUid, relativePath, objectName, x, y, z) { }
+
+    /// <summary>kind 仅用于本地诊断统计（本地结构，不进入 wire），与 EntityKindWire 对齐。</summary>
+    public LocalEntityCandidate(byte kind, string componentType, long saveableUid, string relativePath, string objectName, float x, float y, float z)
+    { Kind = kind; ComponentType = componentType ?? string.Empty; SaveableUid = saveableUid; RelativePath = relativePath ?? string.Empty; ObjectName = objectName ?? string.Empty; X = x; Y = y; Z = z; }
+    public byte Kind { get; }
     public string ComponentType { get; }
     public long SaveableUid { get; }
     public string RelativePath { get; }
@@ -106,6 +111,9 @@ public sealed class EntityBindingOutcome
     public readonly List<int> Ambiguous = new List<int>();
     public readonly List<string> MissingDetails = new List<string>();
     public readonly List<string> AmbiguousDetails = new List<string>();
+
+    /// <summary>Phase 4A：绑定质量诊断（按 kind / uid / 重复组 / 阶段统计）。</summary>
+    public readonly EntityBindingDiagnostics Diagnostics = new EntityBindingDiagnostics();
 
     public const int MaxRecorded = 20;
     public void RecordMissing(int entryIndex, string detail) { Missing.Add(entryIndex); if (MissingDetails.Count < MaxRecorded) MissingDetails.Add(detail); }
@@ -166,6 +174,8 @@ public sealed class EntityBindingMatcher
     public EntityBindingOutcome Match(EntityBindingEntryWire[] authoritative, LocalEntityCandidate[] local)
     {
         var outcome = new EntityBindingOutcome { Total = authoritative.Length };
+        outcome.Diagnostics.ObserveEntries(authoritative);
+        outcome.Diagnostics.ObserveCandidates(local);
         var usedLocal = new bool[local.Length];
         var entryUsed = new bool[authoritative.Length];
         MatchPhase(authoritative, local, usedLocal, entryUsed, outcome, MatchLevel.A);
@@ -173,7 +183,10 @@ public sealed class EntityBindingMatcher
         MatchPhase(authoritative, local, usedLocal, entryUsed, outcome, MatchLevel.C);
         for (var i = 0; i < authoritative.Length; i++)
             if (!entryUsed[i])
+            {
                 outcome.RecordMissing(i, authoritative[i].Describe());
+                outcome.Diagnostics.OnUnbound(authoritative[i].Kind);
+            }
         return outcome;
     }
 
@@ -192,8 +205,8 @@ public sealed class EntityBindingMatcher
                 matched = j;
                 count++;
             }
-            if (count == 1) { entryUsed[i] = true; usedLocal[matched] = true; outcome.Pairs.Add(new EntityBindingPair(i, matched)); outcome.Bound++; }
-            else if (count > 1) { entryUsed[i] = true; outcome.RecordAmbiguous(i, entry.Describe()); }
+            if (count == 1) { entryUsed[i] = true; usedLocal[matched] = true; outcome.Pairs.Add(new EntityBindingPair(i, matched)); outcome.Bound++; outcome.Diagnostics.OnBound(entry.Kind, (int)level); }
+            else if (count > 1) { entryUsed[i] = true; outcome.RecordAmbiguous(i, entry.Describe()); outcome.Diagnostics.OnAmbiguous(entry.Kind); }
         }
     }
 

@@ -46,7 +46,7 @@ public sealed class DarkwoodEntityScanner
             var uid = saveable != null && saveable.uniqueId > 0 ? saveable.uniqueId : 0L;
             var path = saveable != null ? RelativePath(saveable.transform, c.transform) : string.Empty;
             var p = c.transform.position;
-            list.Add(new DarkwoodMultiplayerFramework.Protocol.LocalEntityCandidate(c.GetType().Name, uid, path, c.name, p.x, p.y, p.z));
+            list.Add(new DarkwoodMultiplayerFramework.Protocol.LocalEntityCandidate(DarkwoodEntityStateAdapter.Kind(c), c.GetType().Name, uid, path, c.name, p.x, p.y, p.z));
             comps.Add(c);
         }
         components = comps.ToArray();

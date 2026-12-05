@@ -75,12 +75,26 @@ public static class DarkwoodLoadFinishedPatch
     /// <summary>诊断：Load 入口的 unscaled 时间戳（分段计时）。0 = 尚未触发。</summary>
     internal static float EntryRealtime;
 
-    public static void Prefix(SaveManager __instance)
+    /// <summary>本客户端会话内 SaveManager.Load 的尝试次数（真机 4A 根因：兜底 + vanilla Invoke 各触发一次
+    /// → 世界对象双份 → 候选 2x、绑定几乎全 ambiguous）。同一会话只允许一次 Load。</summary>
+    internal static int LoadAttempts;
+
+    /// <summary>新客户端会话开始时重置（由 LoadDownloadedSave 设置 ClientSaveLoadPending 时调用）。</summary>
+    internal static void ResetAttempts() { LoadAttempts = 0; EntryRealtime = 0f; }
+
+    public static bool Prefix(SaveManager __instance)
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
-        if (runtime == null || !runtime.IsClient || !runtime.ClientSaveLoadPending) return;
+        if (runtime == null || !runtime.IsClient || !runtime.ClientSaveLoadPending) return true;
+        if (LoadAttempts >= 1)
+        {
+            DarkwoodAdapterRuntime.LogMessage($"[LOAD-FIX] 忽略重复的 SaveManager.Load（本会话已加载过一次，第 {LoadAttempts + 1} 次被拒绝，防世界对象双份）。");
+            return false;
+        }
+        LoadAttempts++;
         EntryRealtime = Time.realtimeSinceStartup;
-        DarkwoodAdapterRuntime.LogMessage("客户端 SaveManager.Load 入口已触发（FIX-006 挂载完成回调）。");
+        DarkwoodAdapterRuntime.LogMessage($"客户端 SaveManager.Load 入口已触发（FIX-006 挂载完成回调，第 {LoadAttempts} 次）。");
         DarkwoodAdapterRuntime.AttachLoadFinishedCallback(__instance);
+        return true;
     }
 }

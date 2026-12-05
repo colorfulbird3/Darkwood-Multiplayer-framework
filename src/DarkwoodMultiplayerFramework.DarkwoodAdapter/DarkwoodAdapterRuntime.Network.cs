@@ -245,7 +245,7 @@ public sealed partial class DarkwoodAdapterRuntime
         var controller=Singleton<Controller>.Instance;
         if(controller!=null){controller.buttonsDisabled=true;try{controller.unloadTextures();}catch(Exception){}}
         try{global::Core.unpause();}catch(Exception){}            // vanilla initNewGame 94997：清除暂停/timeScale 冻结
-        SaveState.ClientSaveLoadPending=true;
+        SaveState.ClientSaveLoadPending=true;DarkwoodLoadFinishedPatch.ResetAttempts();
         LogMessage($"正在切换到章节场景 {(profile.chapter>=2?"chapter2":"chapter1")} 并启动存档恢复（已补齐 vanilla 前戏：coreStarted=false/unpause；WorldGenerator.Start 将调度 SaveManager.Load）。");UnityEngine.SceneManagement.SceneManager.LoadScene(profile.chapter>=2?"chapter2":"chapter1");global::Core.mainMenu=false;
         }catch(Exception error){FailClient("SAVE_LOAD_FAILED",error);}
     }
@@ -496,6 +496,7 @@ var appliedInventories=0;var failedInventories=0;var loggedFailures=0;var skippe
         }
         lastBindingGeneration = generation;
         log?.LogInfo($"[SYNC] binding host={entries.Length} bound={outcome.Bound} missing={outcome.Missing.Count} ambiguous={outcome.Ambiguous.Count} generation={generation}");
+        log?.LogInfo($"[BINDDIAG] {outcome.Diagnostics.Summary()}");
         if (outcome.Missing.Count > 0) log?.LogWarning($"[SYNC] 绑定 missing 前 20：{string.Join(" | ", outcome.MissingDetails.ToArray())}");
         if (outcome.Ambiguous.Count > 0) log?.LogWarning($"[SYNC] 绑定 ambiguous 前 20：{string.Join(" | ", outcome.AmbiguousDetails.ToArray())}");
     }
