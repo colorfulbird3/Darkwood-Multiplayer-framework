@@ -119,7 +119,17 @@ public sealed partial class DarkwoodAdapterRuntime
         // 造成 "profs.dat not a valid Base-64 string" 与 "ERROR WHEN LOADING DYNAMIC AND STATIC SAVE!" → 坏档）。
         // 这里与 vanilla 完全对齐：doJson=true, doSaveProfile=true, force=true, forceSaveStatic=false,
         // showSavingIndicator=false, closeAndOpenStadiaSave=true, doubleBackupFiles=false。
-        manager.Save(true,true,true,false,false,true,false);manager.saveProfilesFile();var bundle=DarkwoodSaveBundle.BuildForClient(manager.baseSaveDirectory,profile.id);var id=Guid.NewGuid();SaveState.SetSentSave(peer,id);var chunks=ChunkTransferAssembler.Split(bundle,128*1024);Queue(peer,ProtocolMessageType.SaveTransferManifest,ReplicationProtocolCodec.Encode(new SaveTransferManifest(id,profile.id,bundle.LongLength,chunks.Length,ChunkTransferAssembler.Hash(bundle),$"Day {profile.day}, chapter {profile.chapter}")));for(var i=0;i<chunks.Length;i++)Queue(peer,ProtocolMessageType.SaveTransferChunk,ReplicationProtocolCodec.Encode(new SaveTransferChunk(id,i,chunks.Length,chunks[i],ChunkTransferAssembler.Hash(chunks[i]))),"存档",i,chunks.Length);log?.LogInfo($"已为玩家 {peer} 准备实时存档：传输 {id}，{bundle.Length} 字节，{chunks.Length} 个数据块。");
+        // 真机修复：主菜单开主机时 Player 尚未创建，vanilla Save 内部 new Player.SaveState(player) 会 NRE——
+        // 此时跳过实时写档、直接打包现有存档（并提示玩家最好先进世界再开主机）。
+        if(Player.Instance!=null)
+        {
+            manager.Save(true,true,true,false,false,true,false);manager.saveProfilesFile();
+        }
+        else
+        {
+            log?.LogWarning("[HOST] 主机尚未进入游戏世界（Player 未创建）：跳过实时存档写入，直接发送现有存档文件。建议先进入游戏世界后再开主机。");
+        }
+        var bundle=DarkwoodSaveBundle.BuildForClient(manager.baseSaveDirectory,profile.id);var id=Guid.NewGuid();SaveState.SetSentSave(peer,id);var chunks=ChunkTransferAssembler.Split(bundle,128*1024);Queue(peer,ProtocolMessageType.SaveTransferManifest,ReplicationProtocolCodec.Encode(new SaveTransferManifest(id,profile.id,bundle.LongLength,chunks.Length,ChunkTransferAssembler.Hash(bundle),$"Day {profile.day}, chapter {profile.chapter}")));for(var i=0;i<chunks.Length;i++)Queue(peer,ProtocolMessageType.SaveTransferChunk,ReplicationProtocolCodec.Encode(new SaveTransferChunk(id,i,chunks.Length,chunks[i],ChunkTransferAssembler.Hash(chunks[i]))),"存档",i,chunks.Length);log?.LogInfo($"已为玩家 {peer} 准备实时存档：传输 {id}，{bundle.Length} 字节，{chunks.Length} 个数据块。");
     }
 
     private void ReceiveSaveChunk(SaveTransferChunk chunk)
@@ -146,7 +156,9 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             var extracted=DarkwoodSaveBundle.Extract(data,staging);
             if(extracted!=profile)throw new InvalidDataException("下载的存档档案 ID 不一致。");
-            if(!File.Exists(Path.Combine(staging,"sav.dat"))||!File.Exists(Path.Combine(staging,"savs.dat")))throw new InvalidDataException("下载的存档缺少关键文件（sav.dat/savs.dat）。");
+            // bundle 内路径是 prof<id>/sav.dat（与 vanilla baseSaveDirectory 结构一致），校验必须落在 prof<id> 子目录。
+            var extractedProfileDir=Path.Combine(staging,"prof"+profile);
+            if(!File.Exists(Path.Combine(extractedProfileDir,"sav.dat"))||!File.Exists(Path.Combine(extractedProfileDir,"savs.dat")))throw new InvalidDataException("下载的存档缺少关键文件（prof"+profile+"/sav.dat|savs.dat）。");
             var previous=Path.Combine(sessionRoot,"previous-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff"));
             var movedOld=false;
             if(Directory.Exists(profileDir)){Directory.Move(profileDir,previous);movedOld=true;}

@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using DarkwoodMultiplayerFramework.Core;
 using UnityEngine;
 
@@ -10,6 +12,14 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     private Vector2 scrollPosition;
     private bool visible;
     private bool f6WasDown;
+    private bool f9WasDown;
+    // 自动化联机测试（环境变量 DMF_AUTOTEST=host|client）：绕过 UI/输入层，直接走生产路径。
+    private string? autoTestRole;
+    private bool autoTestRead;
+    private bool autoQuickLoaded;
+    private bool autoHostStarted;
+    private bool autoClientConnected;
+    private float autoTestTimer;
     private bool initialized;
     private string address = "127.0.0.1";
     private string port = "17777";
@@ -24,9 +34,123 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
 
     private void Update()
     {
+        TickAutoTest();
         var f6 = Input.GetKey(KeyCode.F6);
         if (f6 && !f6WasDown) SetVisible(!visible);
         f6WasDown = f6;
+        var f9 = Input.GetKey(KeyCode.F9);
+        if (f9 && !f9WasDown) TryQuickLoad();
+        f9WasDown = f9;
+    }
+
+    /// <summary>自动化联机测试入口（仅当环境变量 DMF_AUTOTEST=host|client 时生效；正常玩家完全不受影响）。
+    /// host：主菜单自动读档进世界 → 等 Player 就绪 → runtime.StartHost()；client：自动 runtime.ConnectClient()。</summary>
+    private void TickAutoTest()
+    {
+        if (!autoTestRead)
+        {
+            autoTestRead = true;
+            var raw = Environment.GetEnvironmentVariable("DMF_AUTOTEST");
+            autoTestRole = string.IsNullOrEmpty(raw) ? null : raw.Trim().ToLowerInvariant();
+            if (autoTestRole != null) DarkwoodAdapterRuntime.LogMessage("[AUTOTEST] role=" + autoTestRole + "（环境变量 DMF_AUTOTEST）");
+        }
+        if (autoTestRole != "host" && autoTestRole != "client") return;
+        var runtime = DarkwoodAdapterRuntime.Instance;
+        if (runtime == null) return;
+        var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+        if (autoTestRole == "host")
+        {
+            if (!autoQuickLoaded && scene == "Darkwood" && global::Player.Instance == null)
+            {
+                autoQuickLoaded = true;
+                DarkwoodAdapterRuntime.LogMessage("[AUTOTEST] host：主菜单 → 自动读档进世界。");
+                TryQuickLoad();
+                return;
+            }
+            if (autoQuickLoaded && !autoHostStarted && global::Player.Instance != null)
+            {
+                autoTestTimer += Time.unscaledDeltaTime;
+                if (autoTestTimer >= 5f)
+                {
+                    autoHostStarted = true;
+                    DarkwoodAdapterRuntime.LogMessage("[AUTOTEST] host：世界就绪 → StartHost()。");
+                    try { runtime.StartHost(); } catch (Exception error) { DarkwoodAdapterRuntime.LogMessage("[AUTOTEST] StartHost 失败：" + error.Message); }
+                }
+            }
+        }
+        else
+        {
+            if (!autoClientConnected)
+            {
+                autoTestTimer += Time.unscaledDeltaTime;
+                if (autoTestTimer >= 8f)
+                {
+                    autoClientConnected = true;
+                    DarkwoodAdapterRuntime.LogMessage("[AUTOTEST] client：自动 ConnectClient()。");
+                    try { runtime.ConnectClient(); } catch (Exception error) { DarkwoodAdapterRuntime.LogMessage("[AUTOTEST] ConnectClient 失败：" + error.Message); }
+                }
+            }
+        }
+    }
+
+    /// <summary>F9：vanilla 快速读档（主菜单 → 进入世界）。真机测试/日常使用都方便，等同于原版"继续游戏"。</summary>
+    private void TryQuickLoad()
+    {
+        DarkwoodAdapterRuntime.LogMessage("[UI] F9 快速读档请求。");
+        try
+        {
+            var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
+            DarkwoodAdapterRuntime.LogMessage($"[UI] F9 场景={scene}，Player={(global::Player.Instance != null)}，UI={(Singleton<global::UI>.Instance != null)}，profiles={(global::Core.profiles?.Count ?? -1)}");
+            if (scene != "Darkwood")
+            {
+                notice = "F9 快速读档只在主菜单可用";
+                DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：当前不在主菜单场景。");
+                return;
+            }
+            var ui = Singleton<global::UI>.Instance;
+            if (ui == null) { notice = "游戏尚未就绪（UI 为空）"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：UI 单例为空。"); return; }
+            if (global::Player.Instance != null) { notice = "已经在游戏世界中"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：Player 已存在（已在世界）。"); return; }
+            var profiles = global::Core.profiles;
+            if (profiles == null || profiles.Count == 0)
+            {
+                var managerForProfiles = Singleton<global::SaveManager>.Instance;
+                if (managerForProfiles != null)
+                {
+                    var state = managerForProfiles.loadGameProfiles();
+                    if (state?.profiles != null) { global::Core.profiles = state.profiles; profiles = state.profiles; }
+                }
+            }
+            if (profiles == null || profiles.Count == 0) { notice = "没有可用存档档案（profs.dat 未加载）"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：profiles 为空（已尝试 loadGameProfiles）。"); return; }
+            var profile = profiles.FirstOrDefault(p => p != null && p.Active) ?? profiles.FirstOrDefault(p => p != null && p.id == 1);
+            if (profile == null) { notice = "没有激活的存档档案"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：没有可用 profile。"); return; }
+            global::Core.currentProfile = profile;
+            var manager = Singleton<global::SaveManager>.Instance;
+            if (manager != null) manager.updateFilePaths();
+            // quickLoadGame() 只重载“当前场景”（主菜单 → 主菜单），不能从主菜单进入章节。
+            // 这里复刻 vanilla initNewGame 的前戏，并直接加载章节场景，让 WorldGenerator.Start
+            // 走 SaveManager.Load() 分支恢复存档。
+            var sceneName = profile.chapter >= 2 ? "chapter2" : "chapter1";
+            global::Core.coreStarted = false;
+            global::Core.forbidInputs = true;
+            global::Core.loadingGame = true;
+            global::Core.loadedGame = true;
+            var controller = Singleton<global::Controller>.Instance;
+            if (controller != null)
+            {
+                controller.buttonsDisabled = true;
+                try { controller.unloadTextures(); } catch (Exception) { }
+            }
+            try { global::Core.unpause(); } catch (Exception) { }
+            UnityEngine.SceneManagement.SceneManager.LoadScene(sceneName);
+            global::Core.mainMenu = false;
+            notice = $"正在读档进入 {sceneName}（prof{profile.id}）";
+            DarkwoodAdapterRuntime.LogMessage($"[UI] F9 读档：prof{profile.id} → LoadScene({sceneName})，loadingGame=true，等待 WorldGenerator.Start → SaveManager.Load。");
+        }
+        catch (Exception error)
+        {
+            notice = "快速读档失败：" + error.Message;
+            DarkwoodAdapterRuntime.LogMessage("[UI] F9 快速读档失败：" + error);
+        }
     }
 
     private void SetVisible(bool next)
