@@ -185,7 +185,7 @@ public sealed class DarkwoodEntityReplication
     public void ResetDeltaDiagnostics(){DeltaReceived=0;DeltaApplied=0;DeltaMissing=0;}
     private readonly Dictionary<EntityId,EntityBindingEntryWire> descriptorByEntity=new Dictionary<EntityId,EntityBindingEntryWire>();
     public void Interpolate(float factor){foreach(var pair in targets){if(!entities.TryGetValue(pair.Key,out var c)||!(c is Character))continue;var s=pair.Value;c.transform.position=Vector3.Lerp(c.transform.position,new Vector3(s.X,s.Y,s.Z),Mathf.Clamp01(factor));c.transform.rotation=Quaternion.Slerp(c.transform.rotation,new Quaternion(s.Qx,s.Qy,s.Qz,s.Qw),Mathf.Clamp01(factor));}}
-    public void RestoreSimulation(){foreach(var c in frozen)if(c!=null){c.enabled=true;if(c.AIpath!=null)c.AIpath.enabled=true;}frozen.Clear();foreach(var c in deadCharacters)if(c!=null)c.enabled=true;deadCharacters.Clear();}
+    public void RestoreSimulation(){/* P0 阶段 2：统一由代理状态仓库恢复（按原始 Enabled/Rigidbody 状态、幂等），frozen 仅清空集合 */World.CharacterProxyStateStore.RestoreAll();frozen.Clear();foreach(var c in deadCharacters)if(c!=null)c.enabled=true;deadCharacters.Clear();}
     public EntityStateWire[] Snapshot()=>CaptureAll();
 
     /// <summary>阶段二：事件即时广播用——对单个已绑定实体 Capture（更新 last 表）并返回 wire；未绑定/失效返回 null。</summary>

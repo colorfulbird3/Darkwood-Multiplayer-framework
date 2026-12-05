@@ -156,38 +156,17 @@ public sealed class CharacterStateAdapter : IWorldStateAdapter
     public void Apply(Component component, byte[] state) { }
     public void EnterClientProxyMode(Component component)
     {
+        // P0 阶段 2：统一由 CharacterProxyStateStore 记录原始状态并禁用模拟组件（幂等、可完整恢复）。
         if (component is not Character ch) return;
-        try
-        {
-            ch.enabled = false; if (ch.AIpath != null) ch.AIpath.enabled = false;
-            // AIpath burst：pathfinding 相关脚本（AstarPath 的路径请求由 AI 组件驱动，已关）。
-            DisableSimulationBehaviours(ch);
-            FreezeRigidbodies(ch);
-        }
-        catch (Exception) { }
+        try { CharacterProxyStateStore.Enter(ch); }
+        catch (Exception error) { DarkwoodAdapterRuntime.LogMessage("[PROXY] 进入代理失败：" + error.Message); }
     }
     public void ExitClientProxyMode(Component component)
     {
+        // P0 阶段 2：按进入时记录的原始 Enabled/Rigidbody/Rigidbody2D 状态精确恢复，绝不强制启用原本 Disabled 的组件。
         if (component is not Character ch) return;
-        try { ch.enabled = true; if (ch.AIpath != null) ch.AIpath.enabled = true; } catch (Exception) { }
-    }
-    private static void DisableSimulationBehaviours(Character ch)
-    {
-        if (ch == null) return;
-        var root = ch.transform;
-        foreach (var mb in root.GetComponentsInChildren<MonoBehaviour>(true))
-        {
-            if (mb == null) continue;
-            var t = mb.GetType().Name;
-            if (VisualComponents.Contains(t) || (mb is Character chr && ReferenceEquals(chr, ch))) continue;
-            try { mb.enabled = false; } catch (Exception) { }
-        }
-    }
-    private static void FreezeRigidbodies(Character ch)
-    {
-        if (ch == null) return;
-        foreach (var rb in ch.GetComponentsInChildren<Rigidbody>(true))
-            try { rb.isKinematic = true; rb.velocity = Vector3.zero; rb.angularVelocity = Vector3.zero; } catch (Exception) { }
+        try { CharacterProxyStateStore.Exit(ch); }
+        catch (Exception error) { DarkwoodAdapterRuntime.LogMessage("[PROXY] 退出代理失败：" + error.Message); }
     }
 }
 
