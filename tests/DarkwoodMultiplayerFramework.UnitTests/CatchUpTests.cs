@@ -137,6 +137,20 @@ public class CatchUpTests
     }
 
     [Fact]
+    public void CatchUpBuffer_HasPendingAbove_TracksCoverageWatermark()
+    {
+        var buffer = new JoinCatchUpBuffer();
+        buffer.BeginJoin(9, Guid.NewGuid(), Guid.NewGuid(), 1, 1, 0, 100, 0);
+        buffer.RecordOrdered(9, JoinCatchUpBuffer.EntryKind.Spawn, 101, 0, new byte[] { 1 }, 0);
+        buffer.RecordState(9, "entity:9", JoinCatchUpBuffer.EntryKind.EntityDelta, 102, new byte[] { 2 }, 0);
+        Assert.True(buffer.HasPendingAbove(9, 100));
+        Assert.True(buffer.HasPendingAbove(9, 101));
+        Assert.False(buffer.HasPendingAbove(9, 102));
+        buffer.Release(9);
+        Assert.False(buffer.HasPendingAbove(9, 100));
+    }
+
+    [Fact]
     public void Codec_RoundtripsWatermarkBatchAppliedResync()
     {
         var snapshot = Guid.NewGuid();

@@ -109,9 +109,9 @@ public sealed partial class DarkwoodAdapterRuntime
                 throw new InvalidDataException("Snapshot acknowledgement does not match active snapshot.");
             if (!runtime.TryBuildNextCatchUpBatch(peer.PeerId, out var catchUp))
             {
-                runtime.log?.LogWarning($"[JOIN] peer={peer.PeerId} 快照 ACK 但无 JoinContext（回退直接 Ready，未启用追赶）。");
-                ConfirmReady(peer, snapshotApplied.SnapshotId, snapshotApplied.EntityCount);
-                return;
+                // Phase 4B 审计 P0：禁止绕过 CatchUp 直接 Ready（任务书 §4：不得存在绕过路径）。
+                runtime.log?.LogError($"[JOIN] peer={peer.PeerId} 快照 ACK 但无 JoinContext——拒绝 Ready（禁止绕过 CatchUp）。");
+                throw new InvalidDataException("snapshot applied without join context (catch-up bypass).");
             }
             runtime.Queue(peer.PeerId, ProtocolMessageType.SnapshotCatchUpBatch, SnapshotCatchUpCodec.EncodeBatch(catchUp));
             runtime.log?.LogInfo($"[WATERMARK] peer={peer.PeerId} snapshot={snapshotApplied.SnapshotId} catch-up baseRev={catchUp.BaseWorldRevision} toRev={catchUp.ToWorldRevision}");
@@ -246,6 +246,7 @@ public sealed partial class DarkwoodAdapterRuntime
             }
             else
             {
+                runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.InventoryDelta, envelope.Payload);
                 foreach (var readyPeer in runtime.ReadyPeersSnapshot) runtime.Queue(readyPeer, ProtocolMessageType.InventoryState, envelope.Payload);
                 runtime.log?.LogInfo($"主机已应用客户端容器状态并转发：ID={inventory.Value:X16}，玩家 {peer.PeerId}，版本 {inventory.Revision}，槽位 {inventory.Slots.Length}。");
             }
@@ -395,7 +396,8 @@ public sealed partial class DarkwoodAdapterRuntime
             foreach (var cs in containerBroadcasts)
             {
                 var bytes = ReplicationProtocolCodec.Encode(cs);
-                foreach (var rp in runtime.ReadyPeersSnapshot) runtime.Queue(rp, ProtocolMessageType.InventoryState, bytes);
+                runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.InventoryDelta, bytes);
+            foreach (var rp in runtime.ReadyPeersSnapshot) runtime.Queue(rp, ProtocolMessageType.InventoryState, bytes);
             }
             // ContainerCommitAck 给发起方：每个容器一条 ack，让 clientContainerRevisions 同步
             foreach (var ack in containerAcks) runtime.Queue(peer.PeerId, ProtocolMessageType.ContainerCommitAck, ReplicationProtocolCodec.Encode(ack));
@@ -429,6 +431,7 @@ public sealed partial class DarkwoodAdapterRuntime
             uint newRev = runtime.replication.IncrementContainerRevision(cid);
             var broadcast = runtime.replication.CaptureAuthoritativeInventoryWithRevision(cid, newRev);
             var bytes = ReplicationProtocolCodec.Encode(broadcast);
+            runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.InventoryDelta, bytes);
             foreach (var rp in runtime.ReadyPeersSnapshot) runtime.Queue(rp, ProtocolMessageType.InventoryState, bytes);
             runtime.Queue(peer.PeerId, ProtocolMessageType.ContainerCommitAck, ReplicationProtocolCodec.Encode(new ContainerCommitAckMessage(msg.TransactionId, msg.ContainerValue, msg.ContainerPersistent, newRev)));
             if (msg.BackpackAfter != null && msg.BackpackAfter.Length > 0)

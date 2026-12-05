@@ -214,6 +214,8 @@ public sealed partial class DarkwoodAdapterRuntime
             if (entry.Revision > clientAppliedWorldRevision) clientAppliedWorldRevision = entry.Revision;
         }
         log?.LogInfo($"[CATCHUP] client applied batch toRev={batch.ToWorldRevision} entries={batch.Entries.Length} appliedRev={clientAppliedWorldRevision}");
+        // 空批次也推进水位（快照基线），否则客户端 applied=0 会让缺口判断/ACK 语义失真。
+        if (batch.ToWorldRevision > clientAppliedWorldRevision) clientAppliedWorldRevision = batch.ToWorldRevision;
         SendCatchUpApplied(batch);
         return true;
     }

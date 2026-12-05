@@ -78,7 +78,7 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         Players.PersistGuestProfile(connectionId);
         Combat.OnPeerDisconnected(connectionId); // 血量/倒地/攻击/营救清理归战斗服务
-        outgoing.Remove(connectionId);readyPeers.Remove(connectionId);SaveState.OnPeerDisconnected(connectionId);Players.OnPeerDisconnected(connectionId); // 远端状态清理归玩家服务
+        outgoing.Remove(connectionId);readyPeers.Remove(connectionId);ReleaseJoin(connectionId);SaveState.OnPeerDisconnected(connectionId);Players.OnPeerDisconnected(connectionId); // 远端状态清理归玩家服务
     }
 
     private void OnHostMessage(int peer,ProtocolEnvelope envelope)
