@@ -26,6 +26,7 @@ public sealed partial class DarkwoodAdapterRuntime
         var states=replication.CaptureEntities(new[]{target});
         if(states.Length==0)return;
         var delta=ReplicationProtocolCodec.Encode(new EntityDeltaMessage(CurrentScene,serverTick,states,Array.Empty<EntityStateWire>()));
+        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.EntityDelta,delta);
         foreach(var readyPeer in readyPeers.ToArray())Queue(readyPeer,ProtocolMessageType.EntityDelta,delta);
     }
 

@@ -69,6 +69,8 @@ public sealed partial class DarkwoodAdapterRuntime
 
         public bool Handles(ProtocolMessageType type) =>
             type == ProtocolMessageType.WorldSnapshotApplied ||
+            type == ProtocolMessageType.SnapshotCatchUpApplied ||
+            type == ProtocolMessageType.SnapshotResyncRequest ||
             (type == ProtocolMessageType.Ready && runtime.IsHost);
 
         public void Handle(PeerContext peer, ProtocolEnvelope envelope)
@@ -78,9 +80,45 @@ public sealed partial class DarkwoodAdapterRuntime
                 runtime.PrepareSnapshot(peer.PeerId, ReplicationProtocolCodec.DecodeReady(envelope.Payload));
                 return;
             }
-            var applied = ReplicationProtocolCodec.DecodeWorldSnapshotApplied(envelope.Payload);
-            if (!runtime.SaveState.TryGetSentSnapshot(peer.PeerId, out var expected) || expected != applied.SnapshotId || applied.Scene != runtime.CurrentScene || applied.RegistryDigest != runtime.RegistryDigest)
+            if (envelope.MessageType == ProtocolMessageType.SnapshotResyncRequest)
+            {
+                var resync = SnapshotCatchUpCodec.DecodeResync(envelope.Payload);
+                runtime.log?.LogWarning($"[RESYNC] peer={peer.PeerId} snapshot={resync.SnapshotId} expectedRev={resync.ExpectedWorldRevision} reason={resync.Reason} → 释放 JoinContext，等待客户端重连后重新快照。");
+                runtime.ReleaseJoin(peer.PeerId);
+                return;
+            }
+            if (envelope.MessageType == ProtocolMessageType.SnapshotCatchUpApplied)
+            {
+                var applied = SnapshotCatchUpCodec.DecodeApplied(envelope.Payload);
+                if (!runtime.HandleCatchUpApplied(peer.PeerId, applied, out var allowReady, out var error))
+                {
+                    runtime.log?.LogError($"[CATCHUP] peer={peer.PeerId} catch-up applied 被拒绝：{error}");
+                    throw new InvalidDataException("catch-up applied rejected: " + error);
+                }
+                if (!allowReady)
+                {
+                    if (runtime.TryBuildNextCatchUpBatch(peer.PeerId, out var next))
+                        runtime.Queue(peer.PeerId, ProtocolMessageType.SnapshotCatchUpBatch, SnapshotCatchUpCodec.EncodeBatch(next));
+                    return;
+                }
+                ConfirmReady(peer, applied.SnapshotId, 0);
+                return;
+            }
+            var snapshotApplied = ReplicationProtocolCodec.DecodeWorldSnapshotApplied(envelope.Payload);
+            if (!runtime.SaveState.TryGetSentSnapshot(peer.PeerId, out var expected) || expected != snapshotApplied.SnapshotId || snapshotApplied.Scene != runtime.CurrentScene || snapshotApplied.RegistryDigest != runtime.RegistryDigest)
                 throw new InvalidDataException("Snapshot acknowledgement does not match active snapshot.");
+            if (!runtime.TryBuildNextCatchUpBatch(peer.PeerId, out var catchUp))
+            {
+                runtime.log?.LogWarning($"[JOIN] peer={peer.PeerId} 快照 ACK 但无 JoinContext（回退直接 Ready，未启用追赶）。");
+                ConfirmReady(peer, snapshotApplied.SnapshotId, snapshotApplied.EntityCount);
+                return;
+            }
+            runtime.Queue(peer.PeerId, ProtocolMessageType.SnapshotCatchUpBatch, SnapshotCatchUpCodec.EncodeBatch(catchUp));
+            runtime.log?.LogInfo($"[WATERMARK] peer={peer.PeerId} snapshot={snapshotApplied.SnapshotId} catch-up baseRev={catchUp.BaseWorldRevision} toRev={catchUp.ToWorldRevision}");
+        }
+
+        private void ConfirmReady(PeerContext peer, Guid snapshotId, int entityCount)
+        {
             var firstReady = runtime.readyPeers.Add(peer.PeerId);
             if (firstReady)
             {
@@ -89,13 +127,13 @@ public sealed partial class DarkwoodAdapterRuntime
                 var record = runtime.Players.ResolveGuestProfile(peer.PeerId, runtime.Players.TryGetGuestKey(peer.PeerId, out var guestKey) ? guestKey : null, day, hostPosition, out var spawn);
                 runtime.Players.TryGetInventory(peer.PeerId, out var shadow);
                 var hostMaxHealth = Player.Instance != null ? Player.Instance.maxHealth : 100f;
-                runtime.Combat.RegisterPeer(peer.PeerId, hostMaxHealth); // 血量状态归战斗服务
+                runtime.Combat.RegisterPeer(peer.PeerId, hostMaxHealth);
                 runtime.Queue(peer.PeerId, ProtocolMessageType.GuestProfile, ReplicationProtocolCodec.Encode(new GuestProfileMessage(shadow.CaptureState(peer.PeerId), spawn.x, spawn.y, spawn.z, record.Day, record.JoinCount, hostMaxHealth, hostMaxHealth, false)));
                 runtime.Players.PersistGuestProfile(peer.PeerId);
             }
             runtime.Queue(peer.PeerId, ProtocolMessageType.Ready, ReplicationProtocolCodec.Encode(new ReadyMessage(runtime.CurrentScene, runtime.RegistryDigest)));
             runtime.SendHostPose(peer.PeerId);
-            runtime.log?.LogInfo(firstReady ? $"Peer {peer.PeerId} READY after applying snapshot {applied.SnapshotId}, {applied.EntityCount} entities." : $"Peer {peer.PeerId} repeated snapshot acknowledgement {applied.SnapshotId}; Ready confirmation resent.");
+            runtime.log?.LogInfo(firstReady ? $"Peer {peer.PeerId} READY after catch-up {snapshotId}, {entityCount} entities." : $"Peer {peer.PeerId} repeated catch-up ack {snapshotId}; Ready confirmation resent.");
         }
     }
 
@@ -644,6 +682,7 @@ public sealed partial class DarkwoodAdapterRuntime
         public bool Handles(ProtocolMessageType type) =>
             type == ProtocolMessageType.EntityDelta || type == ProtocolMessageType.InventoryState ||
             type == ProtocolMessageType.RuntimeEntitySpawn || type == ProtocolMessageType.RuntimeEntityDespawn ||
+            type == ProtocolMessageType.SnapshotCatchUpBatch ||
             type == ProtocolMessageType.ActionExecuted ||
             type == ProtocolMessageType.WorldEventFired || type == ProtocolMessageType.FlagBoolChanged ||
             type == ProtocolMessageType.FlagIntChanged || type == ProtocolMessageType.ClockState ||
@@ -653,6 +692,16 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             switch (envelope.MessageType)
             {
+                case ProtocolMessageType.SnapshotCatchUpBatch:
+                {
+                    try
+                    {
+                        var batch = SnapshotCatchUpCodec.DecodeBatch(envelope.Payload);
+                        runtime.TryApplyCatchUpBatch(batch);
+                    }
+                    catch (Exception error) { runtime.log?.LogWarning("[CATCHUP] 批次处理异常：" + error.Message); }
+                    break;
+                }
                 case ProtocolMessageType.EntityDelta:
                 {
                     try

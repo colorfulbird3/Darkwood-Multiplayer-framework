@@ -554,7 +554,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         if(hostSession!=null&&!registryDirty&&registry!=null)
             try{EnsureHostExistingLootScaled();}catch(Exception error){log?.LogError($"TickHost.LootScale 子系统异常（已隔离）：{error}");}
         // P0-3：TickHost 各子系统隔离——单个坏世界对象/异常不能让整个网络主循环掉帧。各自 log error + 继续。
-        if (hostSession != null && readyPeers.Count>0 && !registryDirty && Time.unscaledTime>=nextDelta)
+        if (hostSession != null && (readyPeers.Count>0||HasCatchingUpPeers) && !registryDirty && Time.unscaledTime>=nextDelta)
         {
             nextDelta=Time.unscaledTime+(1f/15f); serverTick++;
             try
@@ -564,13 +564,14 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
                 if(delta.Length>0||despawns.Length>0)
                 {
                     var payload=ReplicationProtocolCodec.Encode(new EntityDeltaMessage(CurrentScene,serverTick,delta,despawns));
+                    JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.EntityDelta,payload);
                     foreach(var peer in readyPeers.ToArray())Queue(peer,ProtocolMessageType.EntityDelta,payload);
                     if(despawns.Length>0)log?.LogInfo($"[WORLD-LIFE] persistent despawn 广播 {despawns.Length} 个（tick {serverTick}）。");
                 }
             }
             catch(Exception error){log?.LogError($"TickHost.Delta 子系统异常（已隔离）：{error}");}
         }
-        if (hostSession != null && readyPeers.Count>0 && !registryDirty && Time.unscaledTime>=nextInventoryDelta)
+        if (hostSession != null && (readyPeers.Count>0||HasCatchingUpPeers) && !registryDirty && Time.unscaledTime>=nextInventoryDelta)
         {
             nextInventoryDelta=Time.unscaledTime+0.25f;
             try
@@ -700,6 +701,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         registry = next;
         replication.Rebuild(pairs);
         registryGeneration++;
+        ResetJoinEpoch(registryGeneration); // Phase 4B：新注册表代 = 新 WorldEpoch，旧 JoinContext 全部失效
         authoritativeDescriptors = scanner.BuildAuthoritativeDescriptors(pairs);
         bindingManifestBytes = ReplicationProtocolCodec.Encode(authoritativeDescriptors);
         bindingTransferId = Guid.NewGuid();

@@ -158,10 +158,20 @@ public sealed class JoinCatchUpBuffer
         return true;
     }
 
-    /// <summary>构建待发送的追赶批次（有序按 Revision 升序 + 可合并按最新）。内容在 Release 前保持不变，可安全重发。</summary>
-    public bool TryBuildBatch(int peerId, int maxEntries, out List<KeyValuePair<EntryKind, byte[]>> entries, out long toRevision)
+    /// <summary>可发送的追赶条目（含 Revision/EventId，供协议层写 Watermark）。</summary>
+    public readonly struct Outgoing
     {
-        entries = new List<KeyValuePair<EntryKind, byte[]>>();
+        public Outgoing(EntryKind kind, long revision, long eventId, byte[] payload) { Kind = kind; Revision = revision; EventId = eventId; Payload = payload ?? Array.Empty<byte>(); }
+        public EntryKind Kind { get; }
+        public long Revision { get; }
+        public long EventId { get; }
+        public byte[] Payload { get; }
+    }
+
+    /// <summary>构建待发送的追赶批次（有序按 Revision 升序 + 可合并按最新）。内容在 Release 前保持不变，可安全重发。</summary>
+    public bool TryBuildBatchDetailed(int peerId, int maxEntries, out List<Outgoing> entries, out long toRevision)
+    {
+        entries = new List<Outgoing>();
         toRevision = 0;
         if (!contexts.TryGetValue(peerId, out var context) || context.Released || context.NeedsResnapshot) return false;
         if (context.Ordered.Count == 0 && context.Coalesced.Count == 0) return false;
@@ -170,18 +180,27 @@ public sealed class JoinCatchUpBuffer
         foreach (var record in ordered)
         {
             if (entries.Count >= Math.Max(1, maxEntries)) break;
-            entries.Add(new KeyValuePair<EntryKind, byte[]>(record.Kind, record.Payload));
+            entries.Add(new Outgoing(record.Kind, record.Revision, record.EventId, record.Payload));
             toRevision = Math.Max(toRevision, record.Revision);
         }
         foreach (var pair in context.Coalesced)
         {
             if (entries.Count >= Math.Max(1, maxEntries)) break;
-            entries.Add(new KeyValuePair<EntryKind, byte[]>(pair.Value.Kind, pair.Value.Payload));
+            entries.Add(new Outgoing(pair.Value.Kind, pair.Value.Revision, 0, pair.Value.Payload));
             toRevision = Math.Max(toRevision, pair.Value.Revision);
         }
         context.SentBatches++;
         context.LastSentRevision = Math.Max(context.LastSentRevision, toRevision);
-        return true;
+        return entries.Count > 0;
+    }
+
+    /// <summary>兼容旧签名（不含 Revision）——内部转发到 Detailed。</summary>
+    public bool TryBuildBatch(int peerId, int maxEntries, out List<KeyValuePair<EntryKind, byte[]>> entries, out long toRevision)
+    {
+        entries = new List<KeyValuePair<EntryKind, byte[]>>();
+        if (!TryBuildBatchDetailed(peerId, maxEntries, out var detailed, out toRevision)) return false;
+        foreach (var entry in detailed) entries.Add(new KeyValuePair<EntryKind, byte[]>(entry.Kind, entry.Payload));
+        return entries.Count > 0;
     }
 
     /// <summary>客户端 ACK 后记录已应用修订并释放 Context（释放后不得再记录/重发）。</summary>
@@ -218,6 +237,15 @@ public sealed class JoinCatchUpBuffer
     {
         context.NeedsResnapshot = true;
         context.ResnapshotReason = reason + " (kind=" + (byte)kind + ")";
+    }
+
+    /// <summary>是否还有 Revision 高于给定值的待发送记录（用于 ACK 后判断是否继续追赶）。</summary>
+    public bool HasPendingAbove(int peerId, long revision)
+    {
+        if (!contexts.TryGetValue(peerId, out var context) || context.Released) return false;
+        foreach (var record in context.Ordered) if (record.Revision > revision) return true;
+        foreach (var pair in context.Coalesced) if (pair.Value.Revision > revision) return true;
+        return false;
     }
 
     public string Describe(int peerId)

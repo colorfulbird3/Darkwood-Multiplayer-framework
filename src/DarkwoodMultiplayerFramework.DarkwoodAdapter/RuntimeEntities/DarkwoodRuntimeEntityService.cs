@@ -67,6 +67,7 @@ public sealed class DarkwoodRuntimeEntityService
     {
         if (!runtime.Session.IsHost || !registry.Remove(runtimeEntityId)) return false;
         var payload = ReplicationProtocolCodec.Encode(new RuntimeEntityDespawnMessage(runtimeEntityId, runtime.serverTick, reason));
+        runtime.JoinRecordDespawnOnce(new RuntimeEntityDespawnMessage(runtimeEntityId, runtime.serverTick, reason));
         foreach (var readyPeer in runtime.readyPeers.ToArray())
         {
             var wasSent = dispatch.WasSent(runtimeEntityId, readyPeer);
@@ -77,7 +78,10 @@ public sealed class DarkwoodRuntimeEntityService
     }
 
     private void SendSpawnTo(int peer, RuntimeEntitySpawnMessage message)
-        => runtime.Queue(peer, ProtocolMessageType.RuntimeEntitySpawn, ReplicationProtocolCodec.Encode(message));
+    {
+        runtime.JoinRecordSpawnOnce(message);
+        runtime.Queue(peer, ProtocolMessageType.RuntimeEntitySpawn, ReplicationProtocolCodec.Encode(message));
+    }
 
     /// <summary>P0-E/F：原子注册并广播一个由 Host 主动创建的掉落物——分配 ID → registry → replication binding → 生命周期监视(hostInventories) → recipient bookkeeping → spawn 发送。
     /// 绝不允许出现"客户端已收到 Spawn 而 Host binding/registry 尚未登记"（否则客户端永久保留 mirror、Host 却 ENTITY_NOT_FOUND）。</summary>
