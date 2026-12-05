@@ -134,7 +134,52 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void InstallDownloadedSave(byte[] data,int profile)
     {
-        var key=HostKey();var root=Path.Combine(Paths.BepInExRootPath,"DarkwoodMPClientSaves",key);var target=Path.Combine(root,"1_4Save");var staging=Path.Combine(root,".incoming-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(staging);try{var extracted=DarkwoodSaveBundle.Extract(data,staging);if(extracted!=profile)throw new InvalidDataException("下载的存档档案 ID 不一致。");Directory.CreateDirectory(root);if(Directory.Exists(target))Directory.Move(target,Path.Combine(root,"previous-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff")));Directory.Move(staging,target);}catch{try{if(Directory.Exists(staging))Directory.Delete(staging,true);}catch{}throw;}ActiveClientSaveDirectory=target;log?.LogInfo("下载的存档已安装到独立目录："+target);
+        // P0 存档隔离：每次联机使用唯一会话目录（Sessions/<guid>/profile），staging → 校验 → 原子替换，
+        // 失败回滚并保留会话目录；绝不写入玩家 prof1–prof5，也不与其它主机/会话共享可写目录。
+        var key=HostKey();
+        var sessionId=SaveIsolationCoordinator.BeginSession(key);
+        var sessionRoot=SaveIsolationCoordinator.CurrentSessionRoot;
+        var profileDir=SaveIsolationCoordinator.CurrentProfileDirectory;
+        var staging=Path.Combine(sessionRoot,".incoming-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            var extracted=DarkwoodSaveBundle.Extract(data,staging);
+            if(extracted!=profile)throw new InvalidDataException("下载的存档档案 ID 不一致。");
+            if(!File.Exists(Path.Combine(staging,"sav.dat"))||!File.Exists(Path.Combine(staging,"savs.dat")))throw new InvalidDataException("下载的存档缺少关键文件（sav.dat/savs.dat）。");
+            var previous=Path.Combine(sessionRoot,"previous-"+DateTime.UtcNow.ToString("yyyyMMddHHmmssfff"));
+            var movedOld=false;
+            if(Directory.Exists(profileDir)){Directory.Move(profileDir,previous);movedOld=true;}
+            try{ Directory.Move(staging,profileDir); }
+            catch
+            {
+                if(movedOld&&Directory.Exists(previous)&&!Directory.Exists(profileDir)){try{Directory.Move(previous,profileDir);}catch(Exception){/*由启动恢复扫描处理*/}}
+                throw;
+            }
+            Directory.CreateDirectory(Path.Combine(sessionRoot,"journal"));
+            Directory.CreateDirectory(Path.Combine(sessionRoot,"recovery"));
+            SaveIsolationCoordinator.MarkReady("installed");
+            ActiveClientSaveDirectory=profileDir;
+            SaveHostSnapshot(key,data);
+            log?.LogInfo($"下载的存档已安装到独立会话目录：{profileDir}（session={sessionId}）");
+        }
+        catch
+        {
+            try{if(Directory.Exists(staging))Directory.Delete(staging,true);}catch(Exception){}
+            SaveIsolationCoordinator.EndSession("install-failed");
+            throw;
+        }
+    }
+
+    private static void SaveHostSnapshot(string hostKey,byte[] data)
+    {
+        try
+        {
+            var dir=DarkwoodMultiplayerFramework.Core.SaveIsolationPlan.HostSnapshotDirectory(Paths.BepInExRootPath,hostKey);
+            Directory.CreateDirectory(dir);
+            File.WriteAllBytes(Path.Combine(dir,"save.bundle"),data);
+        }
+        catch(Exception error){DarkwoodAdapterRuntime.LogMessage("[SAVE-ISOLATION] 写主机快照失败（不影响会话）："+error.Message);}
     }
 
     private IEnumerator LoadDownloadedSave(int profileId)

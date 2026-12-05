@@ -321,6 +321,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     {
         clientWorldFreshForSession=false;
         if (hostSession != null) foreach (var peer in readyPeers.ToArray()) Players.PersistGuestProfile(peer);
+        if (clientSession != null) SaveIsolationCoordinator.EndSession("closed");
         if (clientSession != null) { clientSession.Dispose(); clientSession = null; }
         if (hostSession != null) { hostSession.Dispose(); hostSession = null; }
         if(hostLootScaleCoroutine!=null){StopCoroutine(hostLootScaleCoroutine);hostLootScaleCoroutine=null;}
@@ -337,6 +338,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             return;
         }
         Instance = this;
+        SaveIsolationCoordinator.RecoverIncompleteSessions();
         RuntimeEntities = new DarkwoodRuntimeEntityService(this); // 所有权拆分
         Combat = new DarkwoodCombatService(this); // 所有权拆分
         Players = new DarkwoodPlayerService(this, new DarkwoodRemotePlayers()); // 所有权拆分

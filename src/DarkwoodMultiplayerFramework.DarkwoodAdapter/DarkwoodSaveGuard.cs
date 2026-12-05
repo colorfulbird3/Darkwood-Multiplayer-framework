@@ -17,8 +17,9 @@ internal static class DarkwoodSaveGuardPatch
     private static bool Prefix()
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
-        if (runtime == null || !runtime.SaveGuardActive) return true;
-        DarkwoodAdapterRuntime.LogMessage("[SAVE-GUARD] 已拦截本地存档写入（本进程处于客机联机状态、或曾加载过主机存档且未重启）。" +
+        if (runtime == null) return true;
+        if (!DarkwoodMultiplayerFramework.Core.SaveIsolationPlan.ShouldBlockClientSave(runtime.IsClient, runtime.SaveGuardActive)) return true;
+        DarkwoodAdapterRuntime.LogMessage("[SAVE-GUARD] 已拦截本地存档写入（客机联机会话期间，或曾加载过主机存档且未重启）。" +
             "在残留状态下写档会把他人世界写入你的存档，请重启游戏后再进行单机游玩或开主机。");
         return false;
     }

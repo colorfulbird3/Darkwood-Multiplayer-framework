@@ -21,6 +21,13 @@ internal static class DarkwoodSaveDirectoryPatch
             __result = root;
             return;
         }
-        if(runtime!=null&&runtime.IsClient&&!string.IsNullOrEmpty(runtime.ActiveClientSaveDirectory))__result=runtime.ActiveClientSaveDirectory;
+        if(runtime!=null&&runtime.IsClient)
+        {
+            // P0 存档隔离：客机优先重定向到本次会话目录；会话尚未就绪时不重定向（原版路径），
+            // 由 SaveWriteGuard 拦截写档——绝不因为目录为空而让客机写 prof1–prof5。
+            var session = SaveIsolationCoordinator.CurrentProfileDirectory;
+            if(DarkwoodMultiplayerFramework.Core.SaveIsolationPlan.ShouldRedirectClientSaveDirectory(true, session)) __result = session;
+            else if(!string.IsNullOrEmpty(runtime.ActiveClientSaveDirectory)) __result = runtime.ActiveClientSaveDirectory;
+        }
     }
 }
