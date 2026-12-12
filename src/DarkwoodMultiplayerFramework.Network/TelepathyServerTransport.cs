@@ -3,7 +3,7 @@ using System.Reflection;
 
 namespace DarkwoodMultiplayerFramework.Network;
 
-public sealed class TelepathyServerTransport : IDisposable
+public sealed class TelepathyServerTransport : IServerTransport
 {
     private readonly object server;
     private readonly Type serverType;
@@ -18,6 +18,7 @@ public sealed class TelepathyServerTransport : IDisposable
         TelepathyConfiguration.Apply(server, serverType);
         getNextMessage = serverType.GetMethod("GetNextMessage")!;
     }
+    public TransportCapabilities Capabilities => TransportCapabilities.Reliable;
     public bool IsActive => (bool)(serverType.GetProperty("Active")?.GetValue(server) ?? false);
     public event Action<int>? Connected;
     public event Action<int, ArraySegment<byte>>? DataReceived;

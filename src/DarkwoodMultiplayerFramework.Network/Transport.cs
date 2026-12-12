@@ -14,6 +14,21 @@ public enum TransportChannel { Control, ReliableGameplay, Realtime, Bulk }
 [System.Flags]
 public enum TransportCapabilities { Reliable = 1, Unreliable = 2 }
 
+/// <summary>Server endpoints deliver all callbacks from Tick on the game thread.</summary>
+public interface IServerTransport : IDisposable
+{
+    bool IsActive { get; }
+    TransportCapabilities Capabilities { get; }
+    event Action<int>? Connected;
+    event Action<int, ArraySegment<byte>>? DataReceived;
+    event Action<int>? Disconnected;
+    void Start(ushort port);
+    void Send(int connectionId, ArraySegment<byte> payload, TransportChannel channel = TransportChannel.ReliableGameplay);
+    void Disconnect(int connectionId);
+    void Tick(int processLimit = 100);
+    void Stop();
+}
+
 public interface ITransport : IDisposable
 {
     bool IsConnected { get; }

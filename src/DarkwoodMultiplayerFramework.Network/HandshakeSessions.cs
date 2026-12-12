@@ -141,10 +141,10 @@ public sealed class ClientHandshakeSession : IDisposable
 public sealed class HostHandshakeSession : IDisposable
 {
     private sealed class Peer { public bool Ready; public ProtocolIdentity Identity; public string GuestKey = string.Empty; public uint LastSequence; }
-    private readonly TelepathyServerTransport transport;
+    private readonly IServerTransport transport;
     private readonly Dictionary<int, Peer> peers = new Dictionary<int, Peer>();
     private uint sequence;
-    public HostHandshakeSession(TelepathyServerTransport transport, ProtocolIdentity identity)
+    public HostHandshakeSession(IServerTransport transport, ProtocolIdentity identity)
     {
         this.transport = transport ?? throw new ArgumentNullException(nameof(transport)); Identity = identity; Session = new NetworkSession(identity); SessionId = Session.SessionId;
         transport.Connected += OnConnected; transport.DataReceived += OnData; transport.Disconnected += OnDisconnected;
