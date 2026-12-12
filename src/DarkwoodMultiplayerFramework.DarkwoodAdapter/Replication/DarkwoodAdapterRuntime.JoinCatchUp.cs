@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using DarkwoodMultiplayerFramework.Network;
+using DarkwoodMultiplayerFramework.Entities;
 using DarkwoodMultiplayerFramework.Core;
 using DarkwoodMultiplayerFramework.Protocol;
 using UnityEngine;
@@ -13,211 +17,132 @@ namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 /// </summary>
 public sealed partial class DarkwoodAdapterRuntime
 {
-    internal enum JoinPhase { None, Snapshotting, CatchingUp, CatchUpAcknowledged, Live }
-
-    internal sealed class PeerJoinState
-    {
-        public int PeerId;
-        public Guid SnapshotId;
-        public Guid SessionId;
-        public int WorldEpoch;
-        public int RegistryGeneration;
-        public long BaseWorldRevision;
-        public long SnapshotWorldRevision;
-        public long LastAppliedRevision;
-        public JoinPhase Phase;
-        public int BatchCount;
-        public int ResyncCount;
-        public double StartedAt;
-    }
-
-    private readonly Dictionary<int, PeerJoinState> joinStates = new Dictionary<int, PeerJoinState>();
+    private readonly Dictionary<int, HostJoinCatchUp> joinStates = new Dictionary<int, HostJoinCatchUp>();
     internal readonly WorldRevisionManager WorldRevisions = new WorldRevisionManager();
     internal readonly JoinCatchUpBuffer JoinCatchUp = new JoinCatchUpBuffer();
     private int worldEpoch = 1;
-    private long clientAppliedWorldRevision;
-    private int clientCatchUpEpoch;
-    private bool clientCatchUpSeen;
+    private ClientJoinCatchUp? clientCatchUp;
+    private float nextJoinPrune;
 
     public long CurrentWorldRevision => WorldRevisions.Current;
     public int CurrentWorldEpoch => worldEpoch;
 
-    internal bool HasCatchingUpPeers
+    internal bool HasCatchingUpPeers => JoinCatchUp.Count != 0;
+    internal IEnumerable<int> JoiningPeerIds => joinStates.Values.Where(s => s.Phase != JoinPhase.Live).Select(s => s.PeerId);
+
+    private void ReleaseJoin(int peer)
     {
-        get
+        joinStates.Remove(peer);
+        JoinCatchUp.Release(peer);
+    }
+
+    private void AbortJoin(int peer, string reason)
+    {
+        ReleaseJoin(peer);
+        outgoing.Remove(peer);
+        log?.LogWarning($"[RESYNC] peer={peer} reason={reason}，已终止本次加入，请重连。");
+        Queue(peer, ProtocolMessageType.Error, ReplicationProtocolCodec.Encode(new ProtocolErrorMessage("RESYNC_REQUIRED", reason)));
+    }
+
+    private void PruneJoins()
+    {
+        if (!HasCatchingUpPeers || Time.unscaledTime < nextJoinPrune) return;
+        nextJoinPrune = Time.unscaledTime + 1f;
+        foreach (var peer in JoinCatchUp.Prune(Time.unscaledTime))
+            if (JoinCatchUp.TryGet(peer, out var context)) AbortJoin(peer, context.ResnapshotReason);
+    }
+
+    private void ClearJoins(bool notify)
+    {
+        foreach (var state in joinStates.Values.ToArray())
         {
-            foreach (var state in joinStates.Values)
-                if (state.Phase != JoinPhase.Live) return true;
-            return false;
+            if (notify && state.Phase != JoinPhase.Live) AbortJoin(state.PeerId, "world epoch changed");
+            else ReleaseJoin(state.PeerId);
         }
+        nextJoinPrune = 0;
+        clientCatchUp = null;
     }
 
     internal void ResetJoinEpoch(int epoch)
     {
+        ClearJoins(true);
         worldEpoch = epoch;
         WorldRevisions.Reset(epoch);
-        joinStates.Clear();
     }
 
     internal void JoinBeginSnapshot(int peer, Guid snapshotId, Guid sessionId, int registryGeneration, long serverTick)
     {
         var revision = WorldRevisions.Next(worldEpoch);
-        JoinCatchUp.BeginJoin(peer, snapshotId, sessionId, worldEpoch, registryGeneration, serverTick, revision, Time.unscaledTime);
-        joinStates[peer] = new PeerJoinState
-        {
-            PeerId = peer, SnapshotId = snapshotId, SessionId = sessionId, WorldEpoch = worldEpoch,
-            RegistryGeneration = registryGeneration, BaseWorldRevision = revision, Phase = JoinPhase.Snapshotting,
-            StartedAt = Time.unscaledTime,
-        };
+        var context = JoinCatchUp.BeginJoin(peer, snapshotId, sessionId, worldEpoch, registryGeneration, serverTick, revision, Time.unscaledTime);
+        joinStates[peer] = new HostJoinCatchUp(JoinCatchUp, context);
         log?.LogInfo($"[JOIN] peer={peer} snapshot={snapshotId} session={sessionId} epoch={worldEpoch} gen={registryGeneration} tick={serverTick} phase=Snapshotting");
     }
 
-    internal void JoinCommitSnapshot(int peer)
+    internal long JoinCommitSnapshot(int peer)
     {
-        if (!joinStates.TryGetValue(peer, out var state)) return;
+        if (!JoinCatchUp.TryGet(peer, out var start)) throw new InvalidDataException("snapshot context lost");
         var revision = WorldRevisions.Next(worldEpoch);
-        // 快照已包含的变化不重放：重置 buffer，使基线 = 快照捕获完成时的 revision。
-        JoinCatchUp.BeginJoin(peer, state.SnapshotId, state.SessionId, state.WorldEpoch, state.RegistryGeneration, 0, revision, Time.unscaledTime);
-        state.BaseWorldRevision = revision;
-        state.SnapshotWorldRevision = revision;
-        log?.LogInfo($"[WATERMARK] peer={peer} snapshot={state.SnapshotId} snapshotRev={revision} currentRev={WorldRevisions.Current} phase=Snapshotting");
+        var context = JoinCatchUp.BeginJoin(peer, start.SnapshotId, start.SessionId, start.WorldEpoch, start.RegistryGeneration,
+            start.BaseServerTick, revision, start.CreatedAt);
+        joinStates[peer] = new HostJoinCatchUp(JoinCatchUp, context);
+        log?.LogInfo($"[WATERMARK] peer={peer} snapshot={start.SnapshotId} snapshotRev={revision} currentRev={WorldRevisions.Current} phase=Snapshotting");
+        return revision;
     }
 
-    internal void JoinRecordOrdered(JoinCatchUpBuffer.EntryKind kind, byte[] payload, long eventId = 0)
+    internal void JoinRecordOrdered(JoinCatchUpBuffer.EntryKind kind, byte[] payload)
     {
         if (!HasCatchingUpPeers) return;
         var revision = WorldRevisions.Next(worldEpoch);
+        var isEvent = kind == JoinCatchUpBuffer.EntryKind.WorldEvent || kind == JoinCatchUpBuffer.EntryKind.Flag
+            || kind == JoinCatchUpBuffer.EntryKind.FlagInt;
         foreach (var state in joinStates.Values)
         {
             if (state.Phase != JoinPhase.Snapshotting && state.Phase != JoinPhase.CatchingUp) continue;
-            JoinCatchUp.RecordOrdered(state.PeerId, kind, revision, eventId, payload, Time.unscaledTime);
+            JoinCatchUp.RecordOrdered(state.PeerId, kind, revision, isEvent ? revision : 0, payload, Time.unscaledTime);
         }
+        if (kind != JoinCatchUpBuffer.EntryKind.EntityDelta || revision % 128 == 0)
+            log?.LogInfo($"[REVISION] epoch={worldEpoch} rev={revision} kind={kind} bytes={payload.Length} peers={JoinCatchUp.Count}");
     }
 
-    internal void JoinRecordState(string entityKey, JoinCatchUpBuffer.EntryKind kind, byte[] payload)
+    internal void JoinRecordInventory(InventoryStateMessage inventory, byte[] payload)
     {
         if (!HasCatchingUpPeers) return;
+        // 持久容器的完整槽位镜像可按 ID 合并。运行时实体要保留相对 Spawn/Despawn 的顺序。
+        if (!inventory.Persistent) { JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.InventoryDelta, payload); return; }
         var revision = WorldRevisions.Next(worldEpoch);
+        var key = "inventory:" + inventory.Value.ToString("X16");
         foreach (var state in joinStates.Values)
-        {
-            if (state.Phase != JoinPhase.Snapshotting && state.Phase != JoinPhase.CatchingUp) continue;
-            JoinCatchUp.RecordState(state.PeerId, entityKey, kind, revision, payload, Time.unscaledTime);
-        }
+            if (state.Phase == JoinPhase.Snapshotting || state.Phase == JoinPhase.CatchingUp)
+                JoinCatchUp.RecordState(state.PeerId, key, JoinCatchUpBuffer.EntryKind.InventoryDelta, revision, payload, Time.unscaledTime);
+        if (revision % 128 == 0) log?.LogInfo($"[REVISION] epoch={worldEpoch} rev={revision} kind=InventoryDelta coalesced=true");
     }
 
-    /// <summary>Host：构建下一个 CatchUp 批次（无数据时返回空批次，让客户端 ACK 并切换到 Live）。</summary>
-    internal bool TryBuildNextCatchUpBatch(int peer, out SnapshotCatchUpBatch batch)
+    private void QueueCatchUp(HostJoinCatchUp state)
     {
-        batch = default;
-        if (!joinStates.TryGetValue(peer, out var state) || state.Phase == JoinPhase.Live) return false;
-        state.Phase = JoinPhase.CatchingUp;
-        var entries = new List<CatchUpEntryWire>();
-        if (JoinCatchUp.TryBuildBatchDetailed(peer, CatchUpLimits.MaxEntriesPerBatch, out var detailed, out var toRevision) && detailed.Count > 0)
-        {
-            foreach (var entry in detailed) entries.Add(new CatchUpEntryWire((byte)entry.Kind, entry.Revision, entry.EventId, entry.Payload));
-            state.BatchCount++;
-            batch = new SnapshotCatchUpBatch(state.SnapshotId, state.WorldEpoch, state.SnapshotWorldRevision, toRevision, entries.ToArray());
-            log?.LogInfo($"[CATCHUP] peer={peer} snapshot={state.SnapshotId} batch={state.BatchCount} entries={entries.Count} toRev={toRevision} buffered={JoinCatchUp.Describe(peer)}");
-            return true;
-        }
-        state.BatchCount++;
-        batch = new SnapshotCatchUpBatch(state.SnapshotId, state.WorldEpoch, state.SnapshotWorldRevision, state.SnapshotWorldRevision, Array.Empty<CatchUpEntryWire>());
-        log?.LogInfo($"[CATCHUP] peer={peer} snapshot={state.SnapshotId} batch={state.BatchCount} entries=0 (empty) toRev={state.SnapshotWorldRevision}");
-        return true;
+        var batch = state.Pending;
+        Queue(state.PeerId, ProtocolMessageType.SnapshotCatchUpBatch, SnapshotCatchUpCodec.EncodeBatch(batch));
+        log?.LogInfo($"[CATCHUP] peer={state.PeerId} snapshot={state.SnapshotId} batch={batch.BatchId} entries={batch.Entries.Length} baseRev={batch.BaseWorldRevision} toRev={batch.ToWorldRevision} {JoinCatchUp.Describe(state.PeerId)}");
     }
 
-    /// <summary>Host：处理客户端 CatchUp Applied。返回 true 且 allowReady=true 表示原子切换到 Live 并允许加入 readyPeers；
-    /// 返回 true 且 allowReady=false 表示还有未发送数据（调用方应继续发送下一批）。</summary>
-    internal bool HandleCatchUpApplied(int peer, SnapshotCatchUpApplied applied, out bool allowReady, out string error)
+    private void ReceiveCatchUp(byte[] payload)
     {
-        allowReady = false;
-        error = string.Empty;
-        if (!joinStates.TryGetValue(peer, out var state)) { error = "no join state"; return false; }
-        if (applied.SnapshotId != state.SnapshotId) { error = "snapshot mismatch"; return false; }
-        if (applied.WorldEpoch != state.WorldEpoch) { error = "epoch mismatch"; return false; }
-        if (applied.AppliedWorldRevision > WorldRevisions.Current) { error = "applied revision ahead of host"; return false; }
-        state.LastAppliedRevision = Math.Max(state.LastAppliedRevision, applied.AppliedWorldRevision);
-        state.Phase = JoinPhase.CatchUpAcknowledged;
-        if (JoinCatchUp.HasPendingAbove(peer, applied.AppliedWorldRevision))
+        if (clientSession?.Session.Lifecycle.State == ConnectionState.Ready) return; // 已确认的延迟副本
+        if (clientSession?.Session.Lifecycle.State != ConnectionState.ApplyingSnapshot || clientCatchUp == null)
+            throw new InvalidDataException("catch-up before snapshot application");
+        try
         {
-            log?.LogInfo($"[CATCHUP] peer={peer} ackRev={applied.AppliedWorldRevision} currentRev={WorldRevisions.Current} → 仍有未发送变化，继续发送下一批。");
-            return true;
+            var batch = SnapshotCatchUpCodec.DecodeBatch(payload);
+            var applied = clientCatchUp.Apply(batch, entry => ApplyCatchUpEntry(entry.Kind, entry.Payload));
+            clientSession.Send(ProtocolMessageType.SnapshotCatchUpApplied, SnapshotCatchUpCodec.EncodeApplied(applied));
+            log?.LogInfo($"[CATCHUP] client ACK snapshot={applied.SnapshotId} batch={applied.BatchCount} entries={batch.Entries.Length} appliedRev={applied.AppliedWorldRevision}");
         }
-        state.Phase = JoinPhase.Live;
-        JoinCatchUp.Ack(peer, applied.AppliedWorldRevision);
-        JoinCatchUp.Release(peer);
-        allowReady = true;
-        log?.LogInfo($"[CATCHUP] peer={peer} snapshot={state.SnapshotId} finalRev={applied.AppliedWorldRevision} currentRev={WorldRevisions.Current} phase=Live joinDuration={(Time.unscaledTime - state.StartedAt):F1}s");
-        return true;
-    }
-
-    internal void ReleaseJoin(int peer)
-    {
-        joinStates.Remove(peer);
-        JoinCatchUp.Release(peer);
-        if (joinStates.Count == 0) { recordedSpawns.Clear(); recordedDespawns.Clear(); }
-    }
-
-    private readonly HashSet<ulong> recordedSpawns = new HashSet<ulong>();
-    private readonly HashSet<ulong> recordedDespawns = new HashSet<ulong>();
-
-    /// <summary>Host：记录一次 runtime spawn（同一实体只记录一次，避免多个 ready peer 循环重复记录）。</summary>
-    internal void JoinRecordSpawnOnce(RuntimeEntitySpawnMessage message)
-    {
-        if (!HasCatchingUpPeers) return;
-        if (!recordedSpawns.Add(message.RuntimeEntityId)) return;
-        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.Spawn, ReplicationProtocolCodec.Encode(message));
-    }
-
-    internal void JoinRecordDespawnOnce(RuntimeEntityDespawnMessage message)
-    {
-        if (!HasCatchingUpPeers) return;
-        if (!recordedDespawns.Add(message.RuntimeEntityId)) return;
-        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.Despawn, ReplicationProtocolCodec.Encode(message));
-    }
-
-    /// <summary>Client：应用一个 CatchUp 批次（幂等、按 Revision、缺口检测）。成功（含重复批次）返回 true。</summary>
-    internal bool TryApplyCatchUpBatch(SnapshotCatchUpBatch batch)
-    {
-        if (batch.Entries == null) return false;
-        if (!clientCatchUpSeen)
+        catch (Exception error)
         {
-            clientCatchUpSeen = true;
-            clientCatchUpEpoch = batch.WorldEpoch;
-            log?.LogInfo($"[JOIN] client catch-up 开始：snapshot={batch.SnapshotId} epoch={batch.WorldEpoch} baseRev={batch.BaseWorldRevision} toRev={batch.ToWorldRevision}");
+            var request = new SnapshotResyncRequest(clientCatchUp.SnapshotId, clientCatchUp.WorldEpoch, clientCatchUp.AppliedRevision, error.Message);
+            log?.LogWarning($"[RESYNC] snapshot={request.SnapshotId} expectedRev={request.ExpectedWorldRevision} reason={error.Message}");
+            try { clientSession.Send(ProtocolMessageType.SnapshotResyncRequest, SnapshotCatchUpCodec.EncodeResync(request)); }
+            finally { FailClient("RESYNC_REQUIRED", error); }
         }
-        if (batch.WorldEpoch != clientCatchUpEpoch)
-        {
-            log?.LogWarning($"[CATCHUP] 忽略 WorldEpoch 不符的批次（local={clientCatchUpEpoch}, batch={batch.WorldEpoch}）");
-            SendStrategyResync(batch.SnapshotId, clientAppliedWorldRevision, "epoch mismatch");
-            return false;
-        }
-        if (batch.ToWorldRevision <= clientAppliedWorldRevision && clientAppliedWorldRevision > 0)
-        {
-            // 重复批次：应用幂等（不重复应用），但仍回 ACK 让 Host 推进。
-            log?.LogInfo($"[CATCHUP] 重复批次（toRev={batch.ToWorldRevision} <= applied={clientAppliedWorldRevision}），回 ACK。");
-            SendCatchUpApplied(batch);
-            return true;
-        }
-        if (clientAppliedWorldRevision > 0 && batch.BaseWorldRevision > clientAppliedWorldRevision + 1)
-        {
-            log?.LogWarning($"[RESYNC] revision 缺口：applied={clientAppliedWorldRevision} batchBase={batch.BaseWorldRevision}");
-            SendStrategyResync(batch.SnapshotId, clientAppliedWorldRevision, "revision gap");
-            return false;
-        }
-        var ordered = new List<CatchUpEntryWire>(batch.Entries);
-        ordered.Sort((a, b) => a.Revision.CompareTo(b.Revision));
-        foreach (var entry in ordered)
-        {
-            try { ApplyCatchUpEntry(entry.Kind, entry.Payload); }
-            catch (Exception error) { log?.LogWarning($"[CATCHUP] 应用条目失败 kind={entry.Kind} rev={entry.Revision}：{error.Message}"); }
-            if (entry.Revision > clientAppliedWorldRevision) clientAppliedWorldRevision = entry.Revision;
-        }
-        log?.LogInfo($"[CATCHUP] client applied batch toRev={batch.ToWorldRevision} entries={batch.Entries.Length} appliedRev={clientAppliedWorldRevision}");
-        // 空批次也推进水位（快照基线），否则客户端 applied=0 会让缺口判断/ACK 语义失真。
-        if (batch.ToWorldRevision > clientAppliedWorldRevision) clientAppliedWorldRevision = batch.ToWorldRevision;
-        SendCatchUpApplied(batch);
-        return true;
     }
 
     private void ApplyCatchUpEntry(byte kind, byte[] payload)
@@ -227,46 +152,40 @@ public sealed partial class DarkwoodAdapterRuntime
             case CatchUpEntryKind.EntityDelta:
             {
                 var delta = ReplicationProtocolCodec.DecodeEntityDelta(payload);
-                replication.Apply(delta.Entities, false);
+                if (delta.Scene != CurrentScene) throw new InvalidDataException("entity delta scene mismatch");
+                var stats = replication.Apply(delta.Entities, false, out _, strictPayload: true);
+                if (stats.Received != stats.Applied + stats.Stale)
+                    throw new InvalidDataException("catch-up entity application incomplete: " + stats.Summary());
                 replication.ApplyDespawns(delta.Despawns);
                 break;
             }
             case CatchUpEntryKind.InventoryDelta:
             {
                 var inventory = ReplicationProtocolCodec.DecodeInventoryState(payload);
-                replication.Apply(inventory);
+                if (!replication.Apply(inventory)) throw new InvalidDataException("catch-up inventory application failed");
+                var id = new EntityId(inventory.Value, inventory.Persistent);
+                SeedClientContainerRevision(id, replication.GetContainerRevision(id));
                 break;
             }
             case CatchUpEntryKind.Spawn:
-                RuntimeEntities.HandleSpawn(ReplicationProtocolCodec.DecodeRuntimeEntitySpawn(payload));
+                var spawn = ReplicationProtocolCodec.DecodeRuntimeEntitySpawn(payload);
+                if (spawn.Scene != CurrentScene || !RuntimeEntities.TryApplyCatchUpSpawn(spawn))
+                    throw new InvalidDataException("catch-up spawn application failed");
                 break;
             case CatchUpEntryKind.Despawn:
                 RuntimeEntities.HandleDespawn(ReplicationProtocolCodec.DecodeRuntimeEntityDespawn(payload));
                 break;
             case CatchUpEntryKind.WorldEvent:
-                ClientApplyWorldEventFired(ReplicationProtocolCodec.DecodeWorldEventFired(payload));
+                ClientApplyWorldEventFired(ReplicationProtocolCodec.DecodeWorldEventFired(payload), true);
                 break;
             case CatchUpEntryKind.Flag:
-                // Flag payload 为 FlagBoolChanged 的 wire（FlagInt 走事件通道，后续补齐）。
-                ClientApplyFlag(ReplicationProtocolCodec.DecodeFlagBoolChanged(payload));
+                ClientApplyFlag(ReplicationProtocolCodec.DecodeFlagBoolChanged(payload), true);
                 break;
+            case CatchUpEntryKind.FlagInt:
+                ClientApplyFlag(ReplicationProtocolCodec.DecodeFlagIntChanged(payload), true);
+                break;
+            default:
+                throw new InvalidDataException("unknown catch-up entry");
         }
-    }
-
-    private void SendCatchUpApplied(SnapshotCatchUpBatch batch)
-    {
-        if (clientSession == null) return;
-        var applied = new SnapshotCatchUpApplied(batch.SnapshotId, batch.WorldEpoch, clientAppliedWorldRevision, 0, 1);
-        clientSession.Send(ProtocolMessageType.SnapshotCatchUpApplied, SnapshotCatchUpCodec.EncodeApplied(applied));
-        log?.LogInfo($"[CATCHUP] client ACK snapshot={batch.SnapshotId} appliedRev={clientAppliedWorldRevision}");
-    }
-
-    private void SendStrategyResync(Guid snapshotId, long expectedRevision, string reason)
-    {
-        if (clientSession == null) return;
-        var request = new SnapshotResyncRequest(snapshotId, clientCatchUpEpoch, expectedRevision, reason);
-        clientSession.Send(ProtocolMessageType.SnapshotResyncRequest, SnapshotCatchUpCodec.EncodeResync(request));
-        log?.LogWarning($"[RESYNC] 请求重新快照：snapshot={snapshotId} expectedRev={expectedRevision} reason={reason}（客户端将失败并需要重连）");
-        FailClient("RESYNC_REQUIRED", new InvalidOperationException("catch-up resync: " + reason));
     }
 }

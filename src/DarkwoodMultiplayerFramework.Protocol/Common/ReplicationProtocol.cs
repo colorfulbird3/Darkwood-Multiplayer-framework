@@ -61,7 +61,7 @@ public static class ProtocolVersions
 {
     /// <summary>Envelope framing version (ProtocolEnvelope header). Constant within the framework line.</summary>
     public const int EnvelopeProtocol = 3;
-    public const string Framework = "0.8.9.9-pre.1";
+    public const string Framework = "0.8.9.10-pre.1";
 }
 
 public static class ReplicationProtocolCodec
@@ -78,8 +78,8 @@ public static class ReplicationProtocolCodec
     public static SaveTransferChunk DecodeSaveTransferChunk(byte[] p) => Read(p,r => { var id=new Guid(ReadExact(r,16));var index=r.ReadInt32();var total=ReadCount(r,MaxChunks);var hash=ReadBytes(r,MaxHash);var data=ReadBytes(r,SnapshotMax);return new SaveTransferChunk(id,index,total,data,hash); });
     public static byte[] Encode(SaveTransferApplied m) => Write(w=>{w.Write(m.TransferId.ToByteArray());w.Write(m.ProfileId);WriteString(w,m.SaveDirectory);});
     public static SaveTransferApplied DecodeSaveTransferApplied(byte[] p)=>Read(p,r=>new SaveTransferApplied(new Guid(ReadExact(r,16)),r.ReadInt32(),ReadString(r)));
-    public static byte[] Encode(WorldSnapshotManifest m) => Write(w => { w.Write(m.SnapshotId.ToByteArray()); w.Write(m.TotalBytes); w.Write(m.ChunkCount); WriteBytes(w,m.Sha256,MaxHash); WriteString(w,m.Scene); WriteString(w,m.RegistryDigest); w.Write(m.ServerTick); });
-    public static WorldSnapshotManifest DecodeWorldSnapshotManifest(byte[] p) => Read(p,r => new WorldSnapshotManifest(new Guid(ReadExact(r,16)),r.ReadInt64(),ReadCount(r,MaxChunks),ReadBytes(r,MaxHash),ReadString(r),ReadString(r),r.ReadInt64()));
+    public static byte[] Encode(WorldSnapshotManifest m) => Write(w => { w.Write(m.SnapshotId.ToByteArray()); w.Write(m.TotalBytes); w.Write(m.ChunkCount); WriteBytes(w,m.Sha256,MaxHash); WriteString(w,m.Scene); WriteString(w,m.RegistryDigest); w.Write(m.ServerTick); w.Write(m.WorldRevision); });
+    public static WorldSnapshotManifest DecodeWorldSnapshotManifest(byte[] p) => Read(p,r => new WorldSnapshotManifest(new Guid(ReadExact(r,16)),r.ReadInt64(),ReadCount(r,MaxChunks),ReadBytes(r,MaxHash),ReadString(r),ReadString(r),r.ReadInt64(),r.ReadInt64()));
     public static byte[] Encode(WorldSnapshotChunk m) => Write(w => { w.Write(m.SnapshotId.ToByteArray()); w.Write(m.Index); w.Write(m.Total); WriteBytes(w,m.Hash,MaxHash); WriteBytes(w,m.Data,SnapshotMax); });
     public static WorldSnapshotChunk DecodeWorldSnapshotChunk(byte[] p) => Read(p,r => { var id=new Guid(ReadExact(r,16));var index=r.ReadInt32();var total=ReadCount(r,MaxChunks);var hash=ReadBytes(r,MaxHash);var data=ReadBytes(r,SnapshotMax);return new WorldSnapshotChunk(id,index,total,data,hash); });
     public static byte[] Encode(EntityBindingManifest m) => Write(w => { w.Write(m.TransferId.ToByteArray()); w.Write(m.TotalBytes); w.Write(m.ChunkCount); WriteBytes(w,m.Sha256,MaxHash); WriteString(w,m.Scene); w.Write(m.Generation); w.Write(m.EntityCount); });

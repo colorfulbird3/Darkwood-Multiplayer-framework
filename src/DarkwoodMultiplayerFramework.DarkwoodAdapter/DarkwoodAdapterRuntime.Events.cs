@@ -47,7 +47,9 @@ public sealed partial class DarkwoodAdapterRuntime
     public void BroadcastWorldEventFired(string eventName)
     {
         if (!Session.IsHost || quitting || string.IsNullOrEmpty(eventName)) return;
-        QueueToReadyPeers(ProtocolMessageType.WorldEventFired, ReplicationProtocolCodec.Encode(new WorldEventFiredMessage(eventName, string.Empty, serverTick)));
+        var payload = ReplicationProtocolCodec.Encode(new WorldEventFiredMessage(eventName, string.Empty, serverTick));
+        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.WorldEvent, payload);
+        QueueToReadyPeers(ProtocolMessageType.WorldEventFired, payload);
         log?.LogInfo($"[EVENT] worldEvent fired={eventName} → peers={ReadyPeersSnapshot.Length}");
     }
 
@@ -55,13 +57,17 @@ public sealed partial class DarkwoodAdapterRuntime
     public void BroadcastFlagChanged(string flagName, bool value)
     {
         if (!Session.IsHost || quitting || string.IsNullOrEmpty(flagName)) return;
-        QueueToReadyPeers(ProtocolMessageType.FlagBoolChanged, ReplicationProtocolCodec.Encode(new FlagBoolChangedMessage(flagName, value)));
+        var payload = ReplicationProtocolCodec.Encode(new FlagBoolChangedMessage(flagName, value));
+        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.Flag, payload);
+        QueueToReadyPeers(ProtocolMessageType.FlagBoolChanged, payload);
         log?.LogInfo($"[EVENT] flag bool {flagName}={value} → peers={ReadyPeersSnapshot.Length}");
     }
     public void BroadcastFlagChanged(string flagName, int value)
     {
         if (!Session.IsHost || quitting || string.IsNullOrEmpty(flagName)) return;
-        QueueToReadyPeers(ProtocolMessageType.FlagIntChanged, ReplicationProtocolCodec.Encode(new FlagIntChangedMessage(flagName, value)));
+        var payload = ReplicationProtocolCodec.Encode(new FlagIntChangedMessage(flagName, value));
+        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.FlagInt, payload);
+        QueueToReadyPeers(ProtocolMessageType.FlagIntChanged, payload);
         log?.LogInfo($"[EVENT] flag int {flagName}={value} → peers={ReadyPeersSnapshot.Length}");
     }
 
@@ -118,47 +124,59 @@ public sealed partial class DarkwoodAdapterRuntime
     }
 
     // ── client 侧复演（收 host 权威事件 → 本端 ApplyingRemote 语义调同一 vanilla API / 写同字段）──
-    private void ClientApplyWorldEventFired(WorldEventFiredMessage m)
+    private void ClientApplyWorldEventFired(WorldEventFiredMessage m, bool catchUp = false)
     {
-        if (!IsClient || clientSession?.Session.Lifecycle.State != ConnectionState.Ready) return;
+        if (!IsClient || clientSession?.Session.Lifecycle.State != (catchUp ? ConnectionState.ApplyingSnapshot : ConnectionState.Ready))
+        {
+            if (catchUp) throw new InvalidOperationException("unexpected story replay phase");
+            return;
+        }
         try
         {
             var e = Singleton<Events>.Instance;
-            if (e == null) { log?.LogWarning($"[EVENT] client 无 Events 单例，丢弃 worldEvent {m.EventName}"); return; }
+            if (e == null) { if (catchUp) throw new InvalidOperationException("Events unavailable"); log?.LogWarning($"[EVENT] client 无 Events 单例，丢弃 worldEvent {m.EventName}"); return; }
             replication.BeginRemoteApply();
             try { e.fireWorldEvent(m.EventName); }
             finally { replication.EndRemoteApply(); }
             log?.LogInfo($"[EVENT] client 复演 worldEvent fired={m.EventName}");
         }
-        catch (Exception error) { log?.LogWarning($"[EVENT] client 复演 worldEvent 失败：{error.Message}"); }
+        catch (Exception error) { if (catchUp) throw; log?.LogWarning($"[EVENT] client 复演 worldEvent 失败：{error.Message}"); }
     }
-    private void ClientApplyFlag(FlagBoolChangedMessage m)
+    private void ClientApplyFlag(FlagBoolChangedMessage m, bool catchUp = false)
     {
-        if (!IsClient || clientSession?.Session.Lifecycle.State != ConnectionState.Ready) return;
+        if (!IsClient || clientSession?.Session.Lifecycle.State != (catchUp ? ConnectionState.ApplyingSnapshot : ConnectionState.Ready))
+        {
+            if (catchUp) throw new InvalidOperationException("unexpected story replay phase");
+            return;
+        }
         try
         {
             var f = Singleton<Flags>.Instance;
-            if (f == null) return;
+            if (f == null) { if (catchUp) throw new InvalidOperationException("Flags unavailable"); return; }
             replication.BeginRemoteApply();
             try { f.setFlag(m.Flag, m.Value); }
             finally { replication.EndRemoteApply(); }
             log?.LogInfo($"[EVENT] client 复演 flag bool {m.Flag}={m.Value}");
         }
-        catch (Exception error) { log?.LogWarning($"[EVENT] client 复演 flag 失败：{error.Message}"); }
+        catch (Exception error) { if (catchUp) throw; log?.LogWarning($"[EVENT] client 复演 flag 失败：{error.Message}"); }
     }
-    private void ClientApplyFlag(FlagIntChangedMessage m)
+    private void ClientApplyFlag(FlagIntChangedMessage m, bool catchUp = false)
     {
-        if (!IsClient || clientSession?.Session.Lifecycle.State != ConnectionState.Ready) return;
+        if (!IsClient || clientSession?.Session.Lifecycle.State != (catchUp ? ConnectionState.ApplyingSnapshot : ConnectionState.Ready))
+        {
+            if (catchUp) throw new InvalidOperationException("unexpected story replay phase");
+            return;
+        }
         try
         {
             var f = Singleton<Flags>.Instance;
-            if (f == null) return;
+            if (f == null) { if (catchUp) throw new InvalidOperationException("Flags unavailable"); return; }
             replication.BeginRemoteApply();
             try { f.setFlag(m.Flag, m.Value); }
             finally { replication.EndRemoteApply(); }
             log?.LogInfo($"[EVENT] client 复演 flag int {m.Flag}={m.Value}");
         }
-        catch (Exception error) { log?.LogWarning($"[EVENT] client 复演 flag 失败：{error.Message}"); }
+        catch (Exception error) { if (catchUp) throw; log?.LogWarning($"[EVENT] client 复演 flag 失败：{error.Message}"); }
     }
     private void ClientApplyClock(ClockStateMessage m)
     {

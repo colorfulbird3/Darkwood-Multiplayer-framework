@@ -6,8 +6,8 @@ namespace DarkwoodMultiplayerFramework.Protocol;
 
 public readonly struct WorldSnapshotManifest
 {
-    public WorldSnapshotManifest(Guid snapshotId, long totalBytes, int chunkCount, byte[] sha256, string scene, string registryDigest, long serverTick)
-    { SnapshotId=snapshotId; TotalBytes=totalBytes; ChunkCount=chunkCount; Sha256=sha256 ?? Array.Empty<byte>(); Scene=scene ?? string.Empty; RegistryDigest=registryDigest ?? string.Empty; ServerTick=serverTick; }
+    public WorldSnapshotManifest(Guid snapshotId, long totalBytes, int chunkCount, byte[] sha256, string scene, string registryDigest, long serverTick, long worldRevision)
+    { SnapshotId=snapshotId; TotalBytes=totalBytes; ChunkCount=chunkCount; Sha256=sha256 ?? Array.Empty<byte>(); Scene=scene ?? string.Empty; RegistryDigest=registryDigest ?? string.Empty; ServerTick=serverTick; WorldRevision=worldRevision > 0 ? worldRevision : throw new InvalidDataException("invalid snapshot revision"); }
     public Guid SnapshotId { get; }
     public long TotalBytes { get; }
     public int ChunkCount { get; }
@@ -15,6 +15,7 @@ public readonly struct WorldSnapshotManifest
     public string Scene { get; }
     public string RegistryDigest { get; }
     public long ServerTick { get; }
+    public long WorldRevision { get; }
 }
 
 public readonly struct WorldSnapshotChunk

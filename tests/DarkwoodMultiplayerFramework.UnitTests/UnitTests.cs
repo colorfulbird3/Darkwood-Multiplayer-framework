@@ -100,4 +100,47 @@ public class CodecRoundtripTests
         Assert.False(session.IsActive);
         Assert.Equal(ConnectionState.Disconnected, session.State);
     }
+
+    // P1：事件通道 roundtrip（WorldEvent/Flag/Clock/Rain/PresentationEvent/TrapTriggered）
+    [Fact]
+    public void WorldEventFired_Roundtrip()
+    {
+        var m = new WorldEventFiredMessage("the_wedding", "a|b", 99);
+        var d = ReplicationProtocolCodec.DecodeWorldEventFired(ReplicationProtocolCodec.Encode(m));
+        Assert.Equal(m.EventName, d.EventName); Assert.Equal(m.Payload, d.Payload); Assert.Equal(m.ServerTick, d.ServerTick);
+    }
+    [Fact]
+    public void FlagChanged_Roundtrip()
+    {
+        var b = new FlagBoolChangedMessage("saw_groom", true);
+        var db = ReplicationProtocolCodec.DecodeFlagBoolChanged(ReplicationProtocolCodec.Encode(b));
+        Assert.Equal("saw_groom", db.Flag); Assert.True(db.Value);
+        var i = new FlagIntChangedMessage("day_counter", 3);
+        var di = ReplicationProtocolCodec.DecodeFlagIntChanged(ReplicationProtocolCodec.Encode(i));
+        Assert.Equal("day_counter", di.Flag); Assert.Equal(3, di.Value);
+    }
+    [Fact]
+    public void ClockAndRain_Roundtrip()
+    {
+        var c = new ClockStateMessage(6.5f, 4, true);
+        var dc = ReplicationProtocolCodec.DecodeClockState(ReplicationProtocolCodec.Encode(c));
+        Assert.Equal(c.HourOfDay, dc.HourOfDay); Assert.Equal(c.Day, dc.Day); Assert.Equal(c.Paused, dc.Paused);
+        var r = new RainStateMessage(true, 12f);
+        var dr = ReplicationProtocolCodec.DecodeRainState(ReplicationProtocolCodec.Encode(r));
+        Assert.True(dr.Active); Assert.Equal(12f, dr.Intensity);
+    }
+    [Fact]
+    public void PresentationEvent_Roundtrip()
+    {
+        var m = new PresentationEventMessage(1, "npc@10_20", "line1|line2");
+        var d = ReplicationProtocolCodec.DecodePresentationEvent(ReplicationProtocolCodec.Encode(m));
+        Assert.Equal(m.Kind, d.Kind); Assert.Equal(m.Target, d.Target); Assert.Equal(m.Data, d.Data);
+    }
+    [Fact]
+    public void TrapTriggered_Roundtrip()
+    {
+        var m = new TrapTriggeredMessage(0x1234, true);
+        var d = ReplicationProtocolCodec.DecodeTrapTriggered(ReplicationProtocolCodec.Encode(m));
+        Assert.Equal(0x1234UL, d.EntityValue); Assert.True(d.Persistent);
+    }
 }

@@ -351,7 +351,28 @@ public sealed partial class DarkwoodAdapterRuntime
         for (var i = 0; i < chunks.Length; i++) Queue(peer, ProtocolMessageType.EntityBindingChunk, ReplicationProtocolCodec.Encode(new EntityBindingChunk(transferId, i, chunks.Length, chunks[i], ChunkTransferAssembler.Hash(chunks[i]))), "实体绑定清单", i, chunks.Length);
         log?.LogInfo($"已为玩家 {peer} 发送实体绑定清单（第 {registryGeneration} 代）：{authoritativeDescriptors.Length} 个描述符，{bindingManifestBytes.Length} 字节，{chunks.Length} 块。");
         // 2) 世界快照（绑定完成后客户端才会应用）
-        var id=Guid.NewGuid();JoinBeginSnapshot(peer,id,Session.SessionId,registryGeneration,serverTick);var entities=replication.Snapshot();var inventories=replication.CaptureInventorySnapshot();JoinCommitSnapshot(peer);var state=DarkwoodWorldSnapshotCodec.Encode(CurrentScene,RegistryDigest,serverTick,entities,inventories);SaveState.SetSentSnapshot(peer,id);var snapshotChunks=ChunkTransferAssembler.Split(state,64*1024);Queue(peer,ProtocolMessageType.WorldSnapshotManifest,ReplicationProtocolCodec.Encode(new WorldSnapshotManifest(id,state.LongLength,snapshotChunks.Length,ChunkTransferAssembler.Hash(state),CurrentScene,RegistryDigest,serverTick)));for(var i=0;i<snapshotChunks.Length;i++)Queue(peer,ProtocolMessageType.WorldSnapshotChunk,ReplicationProtocolCodec.Encode(new WorldSnapshotChunk(id,i,snapshotChunks.Length,snapshotChunks[i],ChunkTransferAssembler.Hash(snapshotChunks[i]))),"世界快照",i,snapshotChunks.Length);log?.LogInfo($"已为玩家 {peer} 准备世界快照 {id}：{entities.Length} 个实体，{inventories.Length} 个库存，{state.Length} 字节，注册表 {RegistryDigest}。");
+        var id = Guid.NewGuid();
+        // 后加入者的快照不能吃掉尚未向其他玩家广播的 delta。
+        var updateBaseline = readyPeers.Count == 0 && !HasCatchingUpPeers;
+        JoinBeginSnapshot(peer, id, hostSession!.SessionId, registryGeneration, serverTick);
+        try
+        {
+            var entities = replication.Snapshot(updateBaseline);
+            var inventories = replication.CaptureInventorySnapshot(updateBaseline);
+            var revision = JoinCommitSnapshot(peer);
+            var state = DarkwoodWorldSnapshotCodec.Encode(CurrentScene, RegistryDigest, serverTick, entities, inventories);
+            SaveState.SetSentSnapshot(peer, id);
+            var snapshotChunks = ChunkTransferAssembler.Split(state, 64 * 1024);
+            var manifest = new WorldSnapshotManifest(id, state.LongLength, snapshotChunks.Length, ChunkTransferAssembler.Hash(state),
+                CurrentScene, RegistryDigest, serverTick, revision);
+            Queue(peer, ProtocolMessageType.WorldSnapshotManifest, ReplicationProtocolCodec.Encode(manifest));
+            for (var i = 0; i < snapshotChunks.Length; i++)
+                Queue(peer, ProtocolMessageType.WorldSnapshotChunk, ReplicationProtocolCodec.Encode(
+                    new WorldSnapshotChunk(id, i, snapshotChunks.Length, snapshotChunks[i], ChunkTransferAssembler.Hash(snapshotChunks[i]))),
+                    "世界快照", i, snapshotChunks.Length);
+            log?.LogInfo($"已为玩家 {peer} 准备世界快照 {id}：{entities.Length} 个实体，{inventories.Length} 个库存，{state.Length} 字节，注册表 {RegistryDigest}。");
+        }
+        catch (Exception error) { AbortJoin(peer, error.Message); }
     }
 
     private void EnsureHostExistingLootScaled()
@@ -445,6 +466,8 @@ public sealed partial class DarkwoodAdapterRuntime
             return;
         }
 var appliedInventories=0;var failedInventories=0;var loggedFailures=0;var skippedDeathDrop=0;foreach(var inventory in snapshot.Inventories){if(replication.Apply(inventory))appliedInventories++;else if(inventory.InventoryType==(int)Inventory.InvType.deathDrop){skippedDeathDrop++;}else{failedInventories++;missingEntities.Add(new EntityId(inventory.Value,inventory.Persistent));if(loggedFailures<8){loggedFailures++;log?.LogError($"共享容器快照无法绑定：ID={inventory.Value:X16}，名称={inventory.Name}，位置=({inventory.X:F1},{inventory.Y:F1},{inventory.Z:F1})，类型={inventory.InventoryType}。客户端候选：{replication.DescribeNearestInventory(inventory)}");}}}if(failedInventories>0){if(!DarkwoodMultiplayerFramework.Core.SnapshotTolerance.Tolerate(failedInventories,snapshot.Inventories.Length))throw new InvalidDataException($"有 {failedInventories} 个共享容器无法应用主机权威快照（客户端共享容器 {replication.SharedInventoryCount} 个），已阻止客户端误进入就绪状态。");log?.LogWarning($"FIX-007：{failedInventories}/{snapshot.Inventories.Length} 个共享容器在客户端世界中缺失（主机运行时生成物，如乌鸦/动物尸体），已跳过并继续就绪；等待 0.8.8 Spawn 生命周期补发。");}if(skippedDeathDrop>0)log?.LogWarning($"已跳过 {skippedDeathDrop} 个死亡掉落容器（跨端独立生成，ID 不一致属常态，不阻断就绪）。");if (stats.Missing > 0) log?.LogWarning($"[SYNC] 快照 missing 前 20：{string.Join(" | ", stats.MissingDetails.ToArray())}");
+        clientCatchUp = new ClientJoinCatchUp(manifest.SnapshotId, lastBindingGeneration, manifest.WorldRevision);
+        log?.LogInfo($"[JOIN] client snapshot={manifest.SnapshotId} epoch={lastBindingGeneration} baseRev={manifest.WorldRevision}");
         SaveState.RecordSnapshotApplied(new WorldSnapshotApplied(manifest.SnapshotId,snapshot.Scene,snapshot.RegistryDigest,snapshot.ServerTick,stats.Applied));
         SendSnapshotAcknowledgement();
         log?.LogInfo($"世界快照应用完成：received={stats.Received} applied={stats.Applied} missing={stats.Missing} stale={stats.Stale}，共享容器 {appliedInventories}/{snapshot.Inventories.Length}，tick {snapshot.ServerTick}；等待主机确认。");

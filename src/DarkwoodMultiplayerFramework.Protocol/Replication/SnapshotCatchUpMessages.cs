@@ -30,6 +30,7 @@ public static class CatchUpEntryKind
     public const byte Despawn = 4;
     public const byte WorldEvent = 5;
     public const byte Flag = 6;
+    public const byte FlagInt = 7;
 }
 
 /// <summary>单条 CatchUp 入口（payload 是对应现有消息的 codec 字节；不携带 Unity 引用/InstanceID）。</summary>
@@ -46,16 +47,17 @@ public readonly struct CatchUpEntryWire
 /// <summary>主机 → 客机：一次追赶批次（有序 + 合并状态混合；按 Revision 升序处理）。</summary>
 public readonly struct SnapshotCatchUpBatch
 {
-    public SnapshotCatchUpBatch(Guid snapshotId, int worldEpoch, long baseWorldRevision, long toWorldRevision, CatchUpEntryWire[] entries)
-    { SnapshotId = snapshotId; WorldEpoch = worldEpoch; BaseWorldRevision = baseWorldRevision; ToWorldRevision = toWorldRevision; Entries = entries ?? Array.Empty<CatchUpEntryWire>(); }
+    public SnapshotCatchUpBatch(Guid snapshotId, int worldEpoch, long baseWorldRevision, long toWorldRevision, CatchUpEntryWire[] entries, int batchId)
+    { SnapshotId = snapshotId; WorldEpoch = worldEpoch; BaseWorldRevision = baseWorldRevision; ToWorldRevision = toWorldRevision; BatchId = batchId; Entries = entries ?? Array.Empty<CatchUpEntryWire>(); }
     public Guid SnapshotId { get; }
     public int WorldEpoch { get; }
     public long BaseWorldRevision { get; }
     public long ToWorldRevision { get; }
+    public int BatchId { get; }
     public CatchUpEntryWire[] Entries { get; }
 }
 
-/// <summary>客机 → 主机：追赶紧批次应用完成，携带最终水位。</summary>
+/// <summary>客机 → 主机：追赶批次应用完成，BatchCount 回显本快照内从 1 开始的 BatchId。</summary>
 public readonly struct SnapshotCatchUpApplied
 {
     public SnapshotCatchUpApplied(Guid snapshotId, int worldEpoch, long appliedWorldRevision, long lastWorldEventId, int batchCount)
@@ -83,7 +85,10 @@ public static class CatchUpLimits
 {
     public const int MaxEntriesPerBatch = 512;
     public const int MaxPayloadBytes = 64 * 1024;
-    public const int MaxBatchBytes = 1024 * 1024;
+    // Telepathy 限制为 256 KiB，为协议包头留余量。
+    public const int MaxBatchBytes = 240 * 1024;
+    public const int BatchHeaderBytes = 16 + 4 + 8 + 8 + 4 + 4;
+    public const int EntryHeaderBytes = 1 + 8 + 8 + 4;
     public const int MaxBatchCount = 1024;
     public const int MaxReasonLength = 256;
 }
@@ -113,17 +118,17 @@ public static class SnapshotCatchUpCodec
 
     public static byte[] EncodeBatch(SnapshotCatchUpBatch batch)
     {
-        if (batch.Entries.Length > CatchUpLimits.MaxEntriesPerBatch) throw new InvalidDataException("catch-up batch too many entries");
+        ValidateBatch(batch);
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
         writer.Write(batch.SnapshotId.ToByteArray());
         writer.Write(batch.WorldEpoch);
         writer.Write(batch.BaseWorldRevision);
         writer.Write(batch.ToWorldRevision);
+        writer.Write(batch.BatchId);
         writer.Write(batch.Entries.Length);
         foreach (var entry in batch.Entries)
         {
-            if (entry.Payload.Length > CatchUpLimits.MaxPayloadBytes) throw new InvalidDataException("catch-up entry payload too large");
             writer.Write(entry.Kind);
             writer.Write(entry.Revision);
             writer.Write(entry.EventId);
@@ -134,13 +139,36 @@ public static class SnapshotCatchUpCodec
         return stream.ToArray();
     }
 
+    public static void ValidateBatch(SnapshotCatchUpBatch batch)
+    {
+        if (batch.SnapshotId == Guid.Empty || batch.WorldEpoch <= 0 || batch.BaseWorldRevision <= 0
+            || batch.BatchId < 1 || batch.BatchId > CatchUpLimits.MaxBatchCount
+            || batch.Entries == null || batch.Entries.Length > CatchUpLimits.MaxEntriesPerBatch)
+            throw new InvalidDataException("invalid catch-up batch header");
+        var revision = batch.BaseWorldRevision;
+        var size = CatchUpLimits.BatchHeaderBytes;
+        foreach (var entry in batch.Entries)
+        {
+            if (entry.Kind < CatchUpEntryKind.EntityDelta || entry.Kind > CatchUpEntryKind.FlagInt
+                || entry.Revision <= revision || entry.EventId < 0 || entry.Payload == null
+                || entry.Payload.Length > CatchUpLimits.MaxPayloadBytes)
+                throw new InvalidDataException("invalid catch-up entry");
+            size += CatchUpLimits.EntryHeaderBytes + entry.Payload.Length;
+            revision = entry.Revision;
+        }
+        if (revision != batch.ToWorldRevision || size > CatchUpLimits.MaxBatchBytes)
+            throw new InvalidDataException("invalid catch-up coverage or size");
+    }
+
     public static SnapshotCatchUpBatch DecodeBatch(byte[] payload)
     {
+        if (payload == null || payload.Length > CatchUpLimits.MaxBatchBytes) throw new InvalidDataException("invalid catch-up batch size");
         using var reader = new BinaryReader(new MemoryStream(payload ?? Array.Empty<byte>()));
         var snapshotId = new Guid(ReadExact(reader, 16));
         var worldEpoch = reader.ReadInt32();
         var baseRevision = reader.ReadInt64();
         var toRevision = reader.ReadInt64();
+        var batchId = reader.ReadInt32();
         var count = reader.ReadInt32();
         if (count < 0 || count > CatchUpLimits.MaxEntriesPerBatch) throw new InvalidDataException("invalid catch-up entry count");
         var entries = new CatchUpEntryWire[count];
@@ -151,13 +179,24 @@ public static class SnapshotCatchUpCodec
             var eventId = reader.ReadInt64();
             var length = reader.ReadInt32();
             if (length < 0 || length > CatchUpLimits.MaxPayloadBytes) throw new InvalidDataException("invalid catch-up entry length");
-            entries[i] = new CatchUpEntryWire(kind, revision, eventId, reader.ReadBytes(length));
+            entries[i] = new CatchUpEntryWire(kind, revision, eventId, ReadExact(reader, length));
         }
-        return new SnapshotCatchUpBatch(snapshotId, worldEpoch, baseRevision, toRevision, entries);
+        if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException("trailing catch-up bytes");
+        var batch = new SnapshotCatchUpBatch(snapshotId, worldEpoch, baseRevision, toRevision, entries, batchId);
+        ValidateBatch(batch);
+        return batch;
+    }
+
+    private static void ValidateApplied(SnapshotCatchUpApplied applied)
+    {
+        if (applied.SnapshotId == Guid.Empty || applied.WorldEpoch <= 0 || applied.AppliedWorldRevision <= 0
+            || applied.LastWorldEventId < 0 || applied.BatchCount < 1 || applied.BatchCount > CatchUpLimits.MaxBatchCount)
+            throw new InvalidDataException("invalid catch-up acknowledgement");
     }
 
     public static byte[] EncodeApplied(SnapshotCatchUpApplied applied)
     {
+        ValidateApplied(applied);
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
         writer.Write(applied.SnapshotId.ToByteArray());
@@ -171,7 +210,10 @@ public static class SnapshotCatchUpCodec
     public static SnapshotCatchUpApplied DecodeApplied(byte[] payload)
     {
         using var reader = new BinaryReader(new MemoryStream(payload ?? Array.Empty<byte>()));
-        return new SnapshotCatchUpApplied(new Guid(ReadExact(reader, 16)), reader.ReadInt32(), reader.ReadInt64(), reader.ReadInt64(), reader.ReadInt32());
+        var applied = new SnapshotCatchUpApplied(new Guid(ReadExact(reader, 16)), reader.ReadInt32(), reader.ReadInt64(), reader.ReadInt64(), reader.ReadInt32());
+        if (reader.BaseStream.Position != reader.BaseStream.Length) throw new InvalidDataException("trailing ack bytes");
+        ValidateApplied(applied);
+        return applied;
     }
 
     public static byte[] EncodeResync(SnapshotResyncRequest request)
@@ -190,7 +232,11 @@ public static class SnapshotCatchUpCodec
     public static SnapshotResyncRequest DecodeResync(byte[] payload)
     {
         using var reader = new BinaryReader(new MemoryStream(payload ?? Array.Empty<byte>()));
-        return new SnapshotResyncRequest(new Guid(ReadExact(reader, 16)), reader.ReadInt32(), reader.ReadInt64(), reader.ReadString());
+        if (reader.BaseStream.Length > CatchUpLimits.MaxReasonLength * 4 + 32) throw new InvalidDataException("resync too large");
+        var request = new SnapshotResyncRequest(new Guid(ReadExact(reader, 16)), reader.ReadInt32(), reader.ReadInt64(), reader.ReadString());
+        if (request.Reason.Length > CatchUpLimits.MaxReasonLength || reader.BaseStream.Position != reader.BaseStream.Length)
+            throw new InvalidDataException("invalid resync request");
+        return request;
     }
 
     private static byte[] ReadExact(BinaryReader reader, int count)

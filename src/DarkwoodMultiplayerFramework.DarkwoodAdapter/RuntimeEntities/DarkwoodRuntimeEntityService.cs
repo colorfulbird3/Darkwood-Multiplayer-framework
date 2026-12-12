@@ -42,6 +42,11 @@ public sealed class DarkwoodRuntimeEntityService
         var id = registry.Allocate();
         var message = new RuntimeEntitySpawnMessage(id, kind, prototypeId, runtime.CurrentScene, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w, initialState ?? Array.Empty<byte>(), runtime.serverTick);
         registry.Register(new RuntimeEntityRecord(id, kind, prototypeId, runtime.CurrentScene, runtime.serverTick));
+        if (runtime.HasCatchingUpPeers)
+        {
+            runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.Spawn, ReplicationProtocolCodec.Encode(message));
+            foreach (var peer in runtime.JoiningPeerIds) dispatch.TryMark(id, peer);
+        }
         return message;
     }
 
@@ -67,19 +72,20 @@ public sealed class DarkwoodRuntimeEntityService
     {
         if (!runtime.Session.IsHost || !registry.Remove(runtimeEntityId)) return false;
         var payload = ReplicationProtocolCodec.Encode(new RuntimeEntityDespawnMessage(runtimeEntityId, runtime.serverTick, reason));
-        runtime.JoinRecordDespawnOnce(new RuntimeEntityDespawnMessage(runtimeEntityId, runtime.serverTick, reason));
+        runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.Despawn, payload);
         foreach (var readyPeer in runtime.readyPeers.ToArray())
         {
             var wasSent = dispatch.WasSent(runtimeEntityId, readyPeer);
             if (wasSent) runtime.Queue(readyPeer, ProtocolMessageType.RuntimeEntityDespawn, payload);
             runtime.log?.LogInfo($"[RUNTIME] despawn id={runtimeEntityId} peer={readyPeer} 原因={reason} dispatchWasSent={wasSent}");
         }
+        dispatch.ClearEvent(runtimeEntityId);
         return true;
     }
 
     private void SendSpawnTo(int peer, RuntimeEntitySpawnMessage message)
     {
-        runtime.JoinRecordSpawnOnce(message);
+        dispatch.TryMark(message.RuntimeEntityId, peer);
         runtime.Queue(peer, ProtocolMessageType.RuntimeEntitySpawn, ReplicationProtocolCodec.Encode(message));
     }
 
@@ -92,7 +98,6 @@ public sealed class DarkwoodRuntimeEntityService
         if (message.RuntimeEntityId == 0) return 0;
         var id = message.RuntimeEntityId;
         // 1) registry      2) replication binding      3) 生命周期监视
-        registry.Register(new RuntimeEntityRecord(id, RuntimeEntityKind.DroppedItem, "Items/DroppedItem", runtime.CurrentScene, runtime.serverTick));
         runtime.replication.RegisterBinding(new WorldEntityBinding { Id = new EntityId(id, false), Root = dropped.gameObject, Primary = dropped, Inventory = dropped, Item = dropped.GetComponentInChildren<Item>(), Kind = WorldEntityKind.DroppedItem });
         hostInventories[dropped] = id; // ★ 从此进入 TickHost 生命周期监视（stale → authoritative despawn）
         // 4) recipient bookkeeping  5) spawn 发送（登记完成后才可发）
@@ -127,7 +132,7 @@ public sealed class DarkwoodRuntimeEntityService
     /// <summary>主机周期：扫描新实体 + 销毁检测 + 范围门控单播（每 5 秒）。</summary>
     public void TickHost()
     {
-        if (!runtime.Session.IsHost || runtime.readyPeers.Count == 0 || Time.unscaledTime < nextScan) return;
+        if (!runtime.Session.IsHost || (runtime.readyPeers.Count == 0 && !runtime.HasCatchingUpPeers) || Time.unscaledTime < nextScan) return;
         nextScan = Time.unscaledTime + 10f; // 审计器：10 秒一轮（原 5 秒，扫描约 100ms 会卡主线程）
         nextScan = Time.unscaledTime + 5f; // beta.4：2s→5s 降低全场景扫描开销
         var scanStopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -170,7 +175,7 @@ public sealed class DarkwoodRuntimeEntityService
             }
             else if (component is Character character && !(character is Player))
             {
-                if (runtime.replication.TryGetId(character, out _)) continue; // 存档内怪物
+                if (runtime.replication.TryGetId(character, out var known) && known.IsPersistent) continue; // 运行时对象仍需进入 seenEnemies
                 seenEnemies.Add(character); // 尸体也算"仍在场"（防误 Despawn）
                 if (!character.alive) continue;
                 if (hostEnemies.ContainsKey(character)) continue;
@@ -194,6 +199,7 @@ public sealed class DarkwoodRuntimeEntityService
         if (despawnWires.Count > 0)
         {
             var deltaPayload = ReplicationProtocolCodec.Encode(new EntityDeltaMessage(runtime.CurrentScene, runtime.serverTick, Array.Empty<EntityStateWire>(), despawnWires.ToArray()));
+            runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.EntityDelta, deltaPayload);
             foreach (var readyPeer in runtime.readyPeers.ToArray()) runtime.Queue(readyPeer, ProtocolMessageType.EntityDelta, deltaPayload);
             runtime.log?.LogInfo($"主机检测到 {despawnWires.Count} 个持久实体被销毁，已广播移除（夹子/物品等世界状态同步）。");
         }
@@ -222,9 +228,8 @@ public sealed class DarkwoodRuntimeEntityService
             {
                 hostEnemies.Remove(pair.Key);
                 pendingEvents.Remove(pair.Value);
-                dispatch.ClearEvent(pair.Value);
-                runtime.replication.UnregisterRuntimeEntity(new EntityId(pair.Value, false));
                 BroadcastDespawn(pair.Value, RuntimeEntityDespawnReason.Died);
+                runtime.replication.UnregisterRuntimeEntity(new EntityId(pair.Value, false));
             }
         }
         foreach (var pair in pendingEvents.ToArray())
@@ -267,6 +272,14 @@ public sealed class DarkwoodRuntimeEntityService
     public void Reset() => OnSceneChanged();
 
     // ---------- 客户端侧 ----------
+
+    internal bool TryApplyCatchUpSpawn(RuntimeEntitySpawnMessage spawn)
+    {
+        if (registry.TryGet(spawn.RuntimeEntityId, out _)) return false;
+        HandleSpawn(spawn);
+        return runtime.replication.TryGetBinding(new EntityId(spawn.RuntimeEntityId, false), out var binding)
+            && binding.Primary != null;
+    }
 
     /// <summary>客户端处理 Spawn：登记 + 按类型实例化镜像。</summary>
     public void HandleSpawn(RuntimeEntitySpawnMessage spawn)

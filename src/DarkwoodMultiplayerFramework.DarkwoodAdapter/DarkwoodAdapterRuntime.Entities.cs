@@ -128,7 +128,9 @@ public sealed partial class DarkwoodAdapterRuntime
         cachedActionResults[request.RequestId]=result;
         cachedActionOwners[request.RequestId]=peer;
         Queue(peer,ProtocolMessageType.ActionResult,ReplicationProtocolCodec.Encode(result));
-        var delta=ReplicationProtocolCodec.Encode(new EntityDeltaMessage(CurrentScene,serverTick,Array.Empty<EntityStateWire>(),new[]{despawn}));foreach(var readyPeer in readyPeers.ToArray())Queue(readyPeer,ProtocolMessageType.EntityDelta,delta);
+        var delta=ReplicationProtocolCodec.Encode(new EntityDeltaMessage(CurrentScene,serverTick,Array.Empty<EntityStateWire>(),new[]{despawn}));
+        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.EntityDelta, delta);
+        foreach(var readyPeer in readyPeers.ToArray())Queue(readyPeer,ProtocolMessageType.EntityDelta,delta);
         log?.LogInfo($"[RUNTIME] pickup id={id} peer={peer} {source.type} x{source.amount} → 直接入背包（persistent despawn）rev={invState.Revision}。");
     }
 
@@ -245,6 +247,7 @@ public sealed partial class DarkwoodAdapterRuntime
         var wire = replication.CaptureNow(id);
         if (wire == null) return;
         var delta = ReplicationProtocolCodec.Encode(new EntityDeltaMessage(CurrentScene, serverTick, new[] { wire.Value }, Array.Empty<EntityStateWire>()));
+        JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.EntityDelta, delta);
         foreach (var rp in readyPeers.ToArray()) Queue(rp, ProtocolMessageType.EntityDelta, delta);
         log?.LogInfo($"[STATE] 即时广播状态：entity={id.Value:X8} schema={wire.Value.StateSchema} rev={wire.Value.Revision} source=Host");
     }
@@ -838,8 +841,7 @@ public sealed partial class DarkwoodAdapterRuntime
         try
         {
             var state = replication.CaptureAuthoritativeInventory(id);
-            var stateBytes = ReplicationProtocolCodec.Encode(state);
-            foreach (var rp in readyPeers.ToArray()) Queue(rp, ProtocolMessageType.InventoryState, stateBytes);
+            BroadcastInventory(state);
             log?.LogInfo($"[CONTAINER] action=HeldToContainer peer={peer} containerId={id.Value:X8} slot={payload.SlotIndex} before={before} after={after} result={resultKind} broadcastSlots={state.Slots.Length}");
         }
         catch (Exception error) { log?.LogWarning($"[CONTAINER] HeldToContainer 广播容器状态失败：{error.Message}"); }

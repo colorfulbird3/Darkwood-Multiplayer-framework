@@ -99,6 +99,9 @@ public class CatchUpTests
         Assert.True(context.NeedsResnapshot);
 
         buffer.BeginJoin(6, Guid.NewGuid(), Guid.NewGuid(), 1, 1, 0, 0, now: 0);
+        Assert.False(buffer.Ack(6, 10)); // 从未发送
+        Assert.True(buffer.RecordOrdered(6, JoinCatchUpBuffer.EntryKind.Spawn, 10, 0, new byte[] { 1 }, 0));
+        Assert.True(buffer.TryBuildBatch(6, 10, out _, out _));
         Assert.True(buffer.Ack(6, 10));
         buffer.Release(6);
         Assert.False(buffer.TryGet(6, out _));
@@ -163,8 +166,9 @@ public class CatchUpTests
         Assert.Equal(5678, decodedWatermark.WorldRevision);
 
         var entries = new[] { new CatchUpEntryWire(CatchUpEntryKind.Spawn, 101, 0, new byte[] { 1, 2, 3 }), new CatchUpEntryWire(CatchUpEntryKind.EntityDelta, 102, 0, new byte[] { 9 }) };
-        var batch = new SnapshotCatchUpBatch(snapshot, 2, 100, 102, entries);
+        var batch = new SnapshotCatchUpBatch(snapshot, 2, 100, 102, entries, 3);
         var decodedBatch = SnapshotCatchUpCodec.DecodeBatch(SnapshotCatchUpCodec.EncodeBatch(batch));
+        Assert.Equal(3, decodedBatch.BatchId);
         Assert.Equal(2, decodedBatch.Entries.Length);
         Assert.Equal(CatchUpEntryKind.Spawn, decodedBatch.Entries[0].Kind);
         Assert.Equal(101, decodedBatch.Entries[0].Revision);

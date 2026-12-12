@@ -27,6 +27,7 @@ internal interface IMultiplayerRuntimeHost
     /// <summary>本机玩家 ID（客户端 = 握手分配的 PeerId，主机 = 0，未连接 = -1）。</summary>
     int LocalPeerId { get; }
 
+    void BroadcastInventory(InventoryStateMessage inventory);
     void Queue(int peer, ProtocolMessageType type, byte[] payload);
     /// <summary>客户端 → 主机发送（非客户端时为空操作）。</summary>
     void SendToHost(ProtocolMessageType type, byte[] payload);

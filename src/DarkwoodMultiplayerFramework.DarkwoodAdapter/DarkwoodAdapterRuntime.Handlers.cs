@@ -68,10 +68,9 @@ public sealed partial class DarkwoodAdapterRuntime
         public HostSnapshotHandlers(DarkwoodAdapterRuntime runtime) => this.runtime = runtime;
 
         public bool Handles(ProtocolMessageType type) =>
-            type == ProtocolMessageType.WorldSnapshotApplied ||
-            type == ProtocolMessageType.SnapshotCatchUpApplied ||
-            type == ProtocolMessageType.SnapshotResyncRequest ||
-            (type == ProtocolMessageType.Ready && runtime.IsHost);
+            runtime.IsHost && (type == ProtocolMessageType.WorldSnapshotApplied ||
+            type == ProtocolMessageType.SnapshotCatchUpApplied || type == ProtocolMessageType.SnapshotResyncRequest ||
+            type == ProtocolMessageType.Ready);
 
         public void Handle(PeerContext peer, ProtocolEnvelope envelope)
         {
@@ -80,60 +79,63 @@ public sealed partial class DarkwoodAdapterRuntime
                 runtime.PrepareSnapshot(peer.PeerId, ReplicationProtocolCodec.DecodeReady(envelope.Payload));
                 return;
             }
-            if (envelope.MessageType == ProtocolMessageType.SnapshotResyncRequest)
+            if (!runtime.joinStates.TryGetValue(peer.PeerId, out var state) ||
+                !runtime.SaveState.TryGetSentSnapshot(peer.PeerId, out var expected) || expected != state.SnapshotId)
+                throw new InvalidDataException("snapshot acknowledgement without active join");
+            if (state.Phase == JoinPhase.Live) return;
+            try
             {
-                var resync = SnapshotCatchUpCodec.DecodeResync(envelope.Payload);
-                runtime.log?.LogWarning($"[RESYNC] peer={peer.PeerId} snapshot={resync.SnapshotId} expectedRev={resync.ExpectedWorldRevision} reason={resync.Reason} → 释放 JoinContext，等待客户端重连后重新快照。");
-                runtime.ReleaseJoin(peer.PeerId);
-                return;
-            }
-            if (envelope.MessageType == ProtocolMessageType.SnapshotCatchUpApplied)
-            {
-                var applied = SnapshotCatchUpCodec.DecodeApplied(envelope.Payload);
-                if (!runtime.HandleCatchUpApplied(peer.PeerId, applied, out var allowReady, out var error))
+                if (state.WorldEpoch != runtime.worldEpoch || runtime.registryDirty)
+                    throw new InvalidDataException("world changed during join");
+                CatchUpResult result;
+                if (envelope.MessageType == ProtocolMessageType.SnapshotResyncRequest)
                 {
-                    runtime.log?.LogError($"[CATCHUP] peer={peer.PeerId} catch-up applied 被拒绝：{error}");
-                    throw new InvalidDataException("catch-up applied rejected: " + error);
-                }
-                if (!allowReady)
-                {
-                    if (runtime.TryBuildNextCatchUpBatch(peer.PeerId, out var next))
-                        runtime.Queue(peer.PeerId, ProtocolMessageType.SnapshotCatchUpBatch, SnapshotCatchUpCodec.EncodeBatch(next));
+                    var request = SnapshotCatchUpCodec.DecodeResync(envelope.Payload);
+                    if (request.SnapshotId == expected && request.WorldEpoch == state.WorldEpoch)
+                        runtime.AbortJoin(peer.PeerId, request.Reason);
                     return;
                 }
-                ConfirmReady(peer, applied.SnapshotId, 0);
-                return;
+                if (envelope.MessageType == ProtocolMessageType.SnapshotCatchUpApplied)
+                {
+                    var applied = SnapshotCatchUpCodec.DecodeApplied(envelope.Payload);
+                    result = state.CatchUpApplied(applied);
+                    runtime.log?.LogInfo($"[CATCHUP] peer={peer.PeerId} ackBatch={applied.BatchCount} ackRev={applied.AppliedWorldRevision} result={result}");
+                }
+                else
+                {
+                    var applied = ReplicationProtocolCodec.DecodeWorldSnapshotApplied(envelope.Payload);
+                    if (applied.Scene != runtime.CurrentScene || applied.RegistryDigest != runtime.RegistryDigest)
+                        throw new InvalidDataException("snapshot scene or registry mismatch");
+                    result = state.SnapshotApplied(applied);
+                }
+                if (result == CatchUpResult.SendBatch) runtime.QueueCatchUp(state);
+                else if (result == CatchUpResult.ConfirmReady)
+                {
+                    ConfirmReady(peer, state.SnapshotId, state.EntityCount);
+                    runtime.log?.LogInfo($"[CATCHUP] peer={peer.PeerId} snapshot={state.SnapshotId} currentRev={runtime.CurrentWorldRevision} phase=Live joinDuration={(Time.unscaledTime - state.StartedAt):F1}s");
+                }
             }
-            var snapshotApplied = ReplicationProtocolCodec.DecodeWorldSnapshotApplied(envelope.Payload);
-            if (!runtime.SaveState.TryGetSentSnapshot(peer.PeerId, out var expected) || expected != snapshotApplied.SnapshotId || snapshotApplied.Scene != runtime.CurrentScene || snapshotApplied.RegistryDigest != runtime.RegistryDigest)
-                throw new InvalidDataException("Snapshot acknowledgement does not match active snapshot.");
-            if (!runtime.TryBuildNextCatchUpBatch(peer.PeerId, out var catchUp))
+            catch (Exception error)
             {
-                // Phase 4B 审计 P0：禁止绕过 CatchUp 直接 Ready（任务书 §4：不得存在绕过路径）。
-                runtime.log?.LogError($"[JOIN] peer={peer.PeerId} 快照 ACK 但无 JoinContext——拒绝 Ready（禁止绕过 CatchUp）。");
-                throw new InvalidDataException("snapshot applied without join context (catch-up bypass).");
+                runtime.AbortJoin(peer.PeerId, error.Message);
             }
-            runtime.Queue(peer.PeerId, ProtocolMessageType.SnapshotCatchUpBatch, SnapshotCatchUpCodec.EncodeBatch(catchUp));
-            runtime.log?.LogInfo($"[WATERMARK] peer={peer.PeerId} snapshot={snapshotApplied.SnapshotId} catch-up baseRev={catchUp.BaseWorldRevision} toRev={catchUp.ToWorldRevision}");
         }
 
         private void ConfirmReady(PeerContext peer, Guid snapshotId, int entityCount)
         {
-            var firstReady = runtime.readyPeers.Add(peer.PeerId);
-            if (firstReady)
-            {
-                var hostPosition = Player.Instance != null ? Player.Instance.transform.position : Vector3.zero;
-                var day = global::Core.currentProfile?.day ?? 0;
-                var record = runtime.Players.ResolveGuestProfile(peer.PeerId, runtime.Players.TryGetGuestKey(peer.PeerId, out var guestKey) ? guestKey : null, day, hostPosition, out var spawn);
-                runtime.Players.TryGetInventory(peer.PeerId, out var shadow);
-                var hostMaxHealth = Player.Instance != null ? Player.Instance.maxHealth : 100f;
-                runtime.Combat.RegisterPeer(peer.PeerId, hostMaxHealth);
-                runtime.Queue(peer.PeerId, ProtocolMessageType.GuestProfile, ReplicationProtocolCodec.Encode(new GuestProfileMessage(shadow.CaptureState(peer.PeerId), spawn.x, spawn.y, spawn.z, record.Day, record.JoinCount, hostMaxHealth, hostMaxHealth, false)));
-                runtime.Players.PersistGuestProfile(peer.PeerId);
-            }
+            if (runtime.readyPeers.Contains(peer.PeerId)) return;
+            var hostPosition = Player.Instance != null ? Player.Instance.transform.position : Vector3.zero;
+            var day = global::Core.currentProfile?.day ?? 0;
+            var record = runtime.Players.ResolveGuestProfile(peer.PeerId, runtime.Players.TryGetGuestKey(peer.PeerId, out var guestKey) ? guestKey : null, day, hostPosition, out var spawn);
+            runtime.Players.TryGetInventory(peer.PeerId, out var shadow);
+            var hostMaxHealth = Player.Instance != null ? Player.Instance.maxHealth : 100f;
+            runtime.Combat.RegisterPeer(peer.PeerId, hostMaxHealth);
+            runtime.Queue(peer.PeerId, ProtocolMessageType.GuestProfile, ReplicationProtocolCodec.Encode(new GuestProfileMessage(shadow.CaptureState(peer.PeerId), spawn.x, spawn.y, spawn.z, record.Day, record.JoinCount, hostMaxHealth, hostMaxHealth, false)));
+            runtime.Players.PersistGuestProfile(peer.PeerId);
+            runtime.readyPeers.Add(peer.PeerId);
             runtime.Queue(peer.PeerId, ProtocolMessageType.Ready, ReplicationProtocolCodec.Encode(new ReadyMessage(runtime.CurrentScene, runtime.RegistryDigest)));
             runtime.SendHostPose(peer.PeerId);
-            runtime.log?.LogInfo(firstReady ? $"Peer {peer.PeerId} READY after catch-up {snapshotId}, {entityCount} entities." : $"Peer {peer.PeerId} repeated catch-up ack {snapshotId}; Ready confirmation resent.");
+            runtime.log?.LogInfo($"Peer {peer.PeerId} READY after catch-up {snapshotId}, {entityCount} entities.");
         }
     }
 
@@ -246,7 +248,7 @@ public sealed partial class DarkwoodAdapterRuntime
             }
             else
             {
-                runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.InventoryDelta, envelope.Payload);
+                runtime.JoinRecordInventory(inventory, envelope.Payload);
                 foreach (var readyPeer in runtime.ReadyPeersSnapshot) runtime.Queue(readyPeer, ProtocolMessageType.InventoryState, envelope.Payload);
                 runtime.log?.LogInfo($"主机已应用客户端容器状态并转发：ID={inventory.Value:X16}，玩家 {peer.PeerId}，版本 {inventory.Revision}，槽位 {inventory.Slots.Length}。");
             }
@@ -395,9 +397,7 @@ public sealed partial class DarkwoodAdapterRuntime
             // 广播权威 container state 给所有 Client（含发起方——发起方通过 ContainerCommitAck 更新 cache，广播保证一致性）
             foreach (var cs in containerBroadcasts)
             {
-                var bytes = ReplicationProtocolCodec.Encode(cs);
-                runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.InventoryDelta, bytes);
-            foreach (var rp in runtime.ReadyPeersSnapshot) runtime.Queue(rp, ProtocolMessageType.InventoryState, bytes);
+                runtime.BroadcastInventory(cs);
             }
             // ContainerCommitAck 给发起方：每个容器一条 ack，让 clientContainerRevisions 同步
             foreach (var ack in containerAcks) runtime.Queue(peer.PeerId, ProtocolMessageType.ContainerCommitAck, ReplicationProtocolCodec.Encode(ack));
@@ -430,9 +430,7 @@ public sealed partial class DarkwoodAdapterRuntime
             try { container.refreshItems(); } catch (Exception) { }
             uint newRev = runtime.replication.IncrementContainerRevision(cid);
             var broadcast = runtime.replication.CaptureAuthoritativeInventoryWithRevision(cid, newRev);
-            var bytes = ReplicationProtocolCodec.Encode(broadcast);
-            runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.InventoryDelta, bytes);
-            foreach (var rp in runtime.ReadyPeersSnapshot) runtime.Queue(rp, ProtocolMessageType.InventoryState, bytes);
+            runtime.BroadcastInventory(broadcast);
             runtime.Queue(peer.PeerId, ProtocolMessageType.ContainerCommitAck, ReplicationProtocolCodec.Encode(new ContainerCommitAckMessage(msg.TransactionId, msg.ContainerValue, msg.ContainerPersistent, newRev)));
             if (msg.BackpackAfter != null && msg.BackpackAfter.Length > 0)
             {
@@ -696,15 +694,9 @@ public sealed partial class DarkwoodAdapterRuntime
             switch (envelope.MessageType)
             {
                 case ProtocolMessageType.SnapshotCatchUpBatch:
-                {
-                    try
-                    {
-                        var batch = SnapshotCatchUpCodec.DecodeBatch(envelope.Payload);
-                        runtime.TryApplyCatchUpBatch(batch);
-                    }
-                    catch (Exception error) { runtime.log?.LogWarning("[CATCHUP] 批次处理异常：" + error.Message); }
+                    if (!peer.FromHost) throw new InvalidDataException("unexpected client catch-up batch");
+                    runtime.ReceiveCatchUp(envelope.Payload);
                     break;
-                }
                 case ProtocolMessageType.EntityDelta:
                 {
                     try
@@ -889,6 +881,11 @@ public sealed partial class DarkwoodAdapterRuntime
                     var ready = ReplicationProtocolCodec.DecodeReady(envelope.Payload);
                     if (ready.Scene != runtime.CurrentScene || ready.RegistryDigest != runtime.SaveState.PendingSnapshotManifest.RegistryDigest)
                         throw new InvalidDataException("主机就绪确认与已应用的世界快照不一致。");
+                    if (runtime.SaveState.IsSnapshotReady) break;
+                    if (runtime.clientSession?.Session.Lifecycle.State != ConnectionState.ApplyingSnapshot ||
+                        runtime.clientCatchUp == null || runtime.clientCatchUp.Failed || runtime.clientCatchUp.BatchCount == 0 ||
+                        runtime.clientCatchUp.SnapshotId != runtime.SaveState.PendingSnapshotManifest.SnapshotId)
+                        throw new InvalidDataException("Ready before successful catch-up");
                     runtime.SaveState.MarkSnapshotReady();
                     runtime.SaveState.ClearSnapshotApplied();
                     runtime.SaveState.SetProgress("联机已就绪");

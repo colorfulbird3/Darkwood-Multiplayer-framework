@@ -26,6 +26,7 @@ public sealed class JoinCatchUpBuffer
         Despawn = 4,
         WorldEvent = 5,
         Flag = 6,
+        FlagInt = 7,
     }
 
     public sealed class OrderedRecord
@@ -95,6 +96,7 @@ public sealed class JoinCatchUpBuffer
     /// <summary>开始一次加入会话（快照屏障建立后调用）。同一 peer 重复调用会替换旧 Context（重连不得复用）。</summary>
     public Context BeginJoin(int peerId, Guid snapshotId, Guid sessionId, int worldEpoch, int registryGeneration, long baseServerTick, long baseWorldRevision, double now)
     {
+        Release(peerId);
         var context = new Context
         {
             PeerId = peerId,
@@ -104,6 +106,7 @@ public sealed class JoinCatchUpBuffer
             RegistryGeneration = registryGeneration,
             BaseServerTick = baseServerTick,
             BaseWorldRevision = baseWorldRevision,
+            LastAckedRevision = baseWorldRevision,
             CreatedAt = now,
             LastRecordAt = now,
         };
@@ -116,14 +119,10 @@ public sealed class JoinCatchUpBuffer
     {
         if (!contexts.TryGetValue(peerId, out var context) || context.Released) return false;
         if (context.NeedsResnapshot) return false;
+        if (revision <= context.LastAckedRevision) return false;
         if (context.Ordered.Count >= maxOrderedEntries || context.BufferedBytes + (payload?.Length ?? 0) > maxBytes)
         {
             MarkOverflow(context, "ordered buffer over capacity", kind);
-            return false;
-        }
-        if (revision <= context.BaseWorldRevision)
-        {
-            // 早于快照基线的有序事件不应进入追赶（已被快照覆盖）。
             return false;
         }
         context.Ordered.Add(new OrderedRecord { Kind = kind, Revision = revision, EventId = eventId, Payload = payload ?? Array.Empty<byte>() });
@@ -139,18 +138,19 @@ public sealed class JoinCatchUpBuffer
     {
         if (!contexts.TryGetValue(peerId, out var context) || context.Released) return false;
         if (context.NeedsResnapshot) return false;
+        if (revision <= context.LastAckedRevision) return false;
         if (entityKey == null) entityKey = string.Empty;
-        if (context.Coalesced.TryGetValue(entityKey, out var existing))
-        {
-            if (revision <= existing.Revision) return false; // 过期状态不得覆盖新状态
-            context.BufferedBytes -= existing.Payload.Length;
-            context.CoalescedOverwrites++;
-        }
-        else if (context.Coalesced.Count >= maxCoalescedEntries || context.BufferedBytes + (payload?.Length ?? 0) > maxBytes)
+        context.Coalesced.TryGetValue(entityKey, out var existing);
+        if (existing != null && revision <= existing.Revision) return false;
+        var oldSize = existing?.Payload.Length ?? 0;
+        if ((existing == null && context.Coalesced.Count >= maxCoalescedEntries)
+            || context.BufferedBytes - oldSize + (payload?.Length ?? 0) > maxBytes)
         {
             MarkOverflow(context, "coalesced buffer over capacity", kind);
             return false;
         }
+        if (existing != null) context.CoalescedOverwrites++;
+        context.BufferedBytes -= oldSize;
         context.Coalesced[entityKey] = new StateRecord { Kind = kind, Revision = revision, Payload = payload ?? Array.Empty<byte>() };
         context.TotalCoalesced++;
         context.BufferedBytes += payload?.Length ?? 0;
@@ -168,30 +168,33 @@ public sealed class JoinCatchUpBuffer
         public byte[] Payload { get; }
     }
 
-    /// <summary>构建待发送的追赶批次（有序按 Revision 升序 + 可合并按最新）。内容在 Release 前保持不变，可安全重发。</summary>
-    public bool TryBuildBatchDetailed(int peerId, int maxEntries, out List<Outgoing> entries, out long toRevision)
+    /// <summary>先合并两条通道再分页，避免高水位 ACK 跳过另一通道尚未发送的记录。</summary>
+    public bool TryBuildBatchDetailed(int peerId, int maxEntries, out List<Outgoing> entries, out long toRevision,
+        int byteBudget = int.MaxValue, int entryOverhead = 0, int maxPayload = int.MaxValue)
     {
         entries = new List<Outgoing>();
         toRevision = 0;
         if (!contexts.TryGetValue(peerId, out var context) || context.Released || context.NeedsResnapshot) return false;
-        if (context.Ordered.Count == 0 && context.Coalesced.Count == 0) return false;
-        var ordered = new List<OrderedRecord>(context.Ordered);
-        ordered.Sort((a, b) => a.Revision.CompareTo(b.Revision));
-        foreach (var record in ordered)
+        var pending = new List<Outgoing>(context.Ordered.Count + context.Coalesced.Count);
+        foreach (var r in context.Ordered) pending.Add(new Outgoing(r.Kind, r.Revision, r.EventId, r.Payload));
+        foreach (var r in context.Coalesced.Values) pending.Add(new Outgoing(r.Kind, r.Revision, 0, r.Payload));
+        pending.Sort((a, b) => a.Revision.CompareTo(b.Revision));
+        foreach (var entry in pending)
         {
             if (entries.Count >= Math.Max(1, maxEntries)) break;
-            entries.Add(new Outgoing(record.Kind, record.Revision, record.EventId, record.Payload));
-            toRevision = Math.Max(toRevision, record.Revision);
+            if (entry.Payload.Length > maxPayload || entry.Payload.Length > byteBudget - entryOverhead)
+            {
+                if (entries.Count == 0) MarkOverflow(context, "entry exceeds batch capacity", entry.Kind);
+                break;
+            }
+            entries.Add(entry);
+            toRevision = entry.Revision;
+            byteBudget -= entryOverhead + entry.Payload.Length;
         }
-        foreach (var pair in context.Coalesced)
-        {
-            if (entries.Count >= Math.Max(1, maxEntries)) break;
-            entries.Add(new Outgoing(pair.Value.Kind, pair.Value.Revision, 0, pair.Value.Payload));
-            toRevision = Math.Max(toRevision, pair.Value.Revision);
-        }
+        if (entries.Count == 0) return false;
         context.SentBatches++;
-        context.LastSentRevision = Math.Max(context.LastSentRevision, toRevision);
-        return entries.Count > 0;
+        context.LastSentRevision = toRevision;
+        return true;
     }
 
     /// <summary>兼容旧签名（不含 Revision）——内部转发到 Detailed。</summary>
@@ -203,10 +206,24 @@ public sealed class JoinCatchUpBuffer
         return entries.Count > 0;
     }
 
-    /// <summary>客户端 ACK 后记录已应用修订并释放 Context（释放后不得再记录/重发）。</summary>
+    /// <summary>只消费已确认前缀。在途期间新写入的同键高版本必须保留。</summary>
     public bool Ack(int peerId, long appliedRevision)
     {
-        if (!contexts.TryGetValue(peerId, out var context) || context.Released) return false;
+        if (!contexts.TryGetValue(peerId, out var context) || context.Released || context.NeedsResnapshot
+            || appliedRevision < context.LastAckedRevision || appliedRevision != context.LastSentRevision) return false;
+        context.Ordered.RemoveAll(record =>
+        {
+            if (record.Revision > appliedRevision) return false;
+            context.BufferedBytes -= record.Payload.Length;
+            return true;
+        });
+        foreach (var key in new List<string>(context.Coalesced.Keys))
+        {
+            var record = context.Coalesced[key];
+            if (record.Revision > appliedRevision) continue;
+            context.BufferedBytes -= record.Payload.Length;
+            context.Coalesced.Remove(key);
+        }
         context.LastAckedRevision = appliedRevision;
         return true;
     }
@@ -223,6 +240,7 @@ public sealed class JoinCatchUpBuffer
         var expired = new List<int>();
         foreach (var pair in contexts)
         {
+            if (pair.Value.NeedsResnapshot) { expired.Add(pair.Key); continue; }
             if (pair.Value.Released || now - pair.Value.CreatedAt > timeoutSeconds)
             {
                 pair.Value.NeedsResnapshot = true;

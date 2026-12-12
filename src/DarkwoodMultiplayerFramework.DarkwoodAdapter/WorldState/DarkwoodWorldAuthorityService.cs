@@ -165,9 +165,7 @@ public sealed class DarkwoodWorldAuthorityService
             try
             {
                 var containerState = runtime.Replication.CaptureAuthoritativeInventory(originContainer);
-                var stateBytes = ReplicationProtocolCodec.Encode(containerState);
-                foreach (var readyPeer in runtime.ReadyPeers.ToArray())
-                    runtime.Queue(readyPeer, ProtocolMessageType.InventoryState, stateBytes);
+                runtime.BroadcastInventory(containerState);
             }
             catch (Exception error) { runtime.LogWarning($"丢弃后广播容器状态失败：{error.Message}"); }
             return new ActionResultMessage(request.RequestId, request.Kind, runtimeId, false, 1, Array.Empty<byte>());

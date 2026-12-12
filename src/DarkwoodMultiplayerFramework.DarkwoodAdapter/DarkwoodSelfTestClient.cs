@@ -22,6 +22,8 @@ public sealed class DarkwoodSelfTestClient : MonoBehaviour
     private ChunkTransferAssembler? snapshotAssembler;
     private SaveTransferManifest saveManifest;
     private WorldSnapshotManifest snapshotManifest;
+    private int bindingGeneration;
+    private ClientJoinCatchUp? catchUp;
     private bool handshook;
     private bool guestProfileReceived;
     private bool readySent;
@@ -133,6 +135,7 @@ public sealed class DarkwoodSelfTestClient : MonoBehaviour
     private void DoConnect(string host, ushort port, string identity)
     {
         Stop("重启");
+        bindingGeneration = 0; catchUp = null;
         passed = false; handshook = false; guestProfileReceived = false; readySent = false; snapshotAppliedSent = false;
         saveAssembler = null; snapshotAssembler = null;
         try
@@ -198,6 +201,10 @@ public sealed class DarkwoodSelfTestClient : MonoBehaviour
                 // P0-2：模拟真实客户端——应用 Host 权威档案后 ack，Host 开放 inventory bootstrap 门（B 回归在此触发）。
                 try { session?.Send(ProtocolMessageType.GuestProfileApplied, Array.Empty<byte>()); SelfTestLog("✓ GuestProfile 已应用并 ack（bootstrap gate open）。"); } catch (Exception) { }
             }
+            else if (envelope.MessageType == ProtocolMessageType.EntityBindingManifest)
+            {
+                bindingGeneration = ReplicationProtocolCodec.DecodeEntityBindingManifest(envelope.Payload).Generation;
+            }
             else if (envelope.MessageType == ProtocolMessageType.WorldSnapshotManifest)
             {
                 snapshotManifest = ReplicationProtocolCodec.DecodeWorldSnapshotManifest(envelope.Payload);
@@ -211,15 +218,35 @@ public sealed class DarkwoodSelfTestClient : MonoBehaviour
                 if (snapshotAssembler != null && snapshotAssembler.IsComplete && !snapshotAppliedSent)
                 {
                     _ = snapshotAssembler.Build();
+                    catchUp = new ClientJoinCatchUp(snapshotManifest.SnapshotId, bindingGeneration, snapshotManifest.WorldRevision);
                     snapshotAppliedSent = true;
                     SelfTestLog($"✓ 世界快照接收并校验完成（{snapshotManifest.TotalBytes} 字节，SHA-256 匹配）。");
                     session?.Send(ProtocolMessageType.WorldSnapshotApplied, ReplicationProtocolCodec.Encode(new WorldSnapshotApplied(snapshotManifest.SnapshotId, snapshotManifest.Scene, snapshotManifest.RegistryDigest, snapshotManifest.ServerTick, 0)));
                 }
             }
+            else if (envelope.MessageType == ProtocolMessageType.SnapshotCatchUpBatch && catchUp != null)
+            {
+                // F7 只校验回环数据，不在主机本地再次执行世界变化。
+                var ack = catchUp.Apply(SnapshotCatchUpCodec.DecodeBatch(envelope.Payload), entry =>
+                {
+                    switch (entry.Kind)
+                    {
+                        case CatchUpEntryKind.EntityDelta: ReplicationProtocolCodec.DecodeEntityDelta(entry.Payload); break;
+                        case CatchUpEntryKind.InventoryDelta: ReplicationProtocolCodec.DecodeInventoryState(entry.Payload); break;
+                        case CatchUpEntryKind.Spawn: ReplicationProtocolCodec.DecodeRuntimeEntitySpawn(entry.Payload); break;
+                        case CatchUpEntryKind.Despawn: ReplicationProtocolCodec.DecodeRuntimeEntityDespawn(entry.Payload); break;
+                        case CatchUpEntryKind.WorldEvent: ReplicationProtocolCodec.DecodeWorldEventFired(entry.Payload); break;
+                        case CatchUpEntryKind.Flag: ReplicationProtocolCodec.DecodeFlagBoolChanged(entry.Payload); break;
+                        case CatchUpEntryKind.FlagInt: ReplicationProtocolCodec.DecodeFlagIntChanged(entry.Payload); break;
+                        default: throw new InvalidOperationException("unknown catch-up kind");
+                    }
+                });
+                session?.Send(ProtocolMessageType.SnapshotCatchUpApplied, SnapshotCatchUpCodec.EncodeApplied(ack));
+            }
             else if (envelope.MessageType == ProtocolMessageType.Ready)
             {
                 var ready = ReplicationProtocolCodec.DecodeReady(envelope.Payload);
-                if (readySent && snapshotAppliedSent && !passed)
+                if (readySent && snapshotAppliedSent && catchUp?.BatchCount > 0 && !passed)
                 {
                     passed = true;
                     SelfTestLog($"✓✓ 自测通过：回环联机全链路完成（握手 → 存档 {saveManifest.TotalBytes} 字节 → 档案 → 快照 {snapshotManifest.TotalBytes} 字节 → READY，场景 {ready.Scene}）。");

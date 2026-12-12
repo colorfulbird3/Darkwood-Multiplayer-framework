@@ -38,6 +38,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     DarkwoodEntityReplication IMultiplayerRuntimeHost.Replication => replication;
     DarkwoodPlayerService IMultiplayerRuntimeHost.Players => Players;
     int IMultiplayerRuntimeHost.LocalPeerId => Session.LocalPeerId;
+    void IMultiplayerRuntimeHost.BroadcastInventory(InventoryStateMessage inventory) => BroadcastInventory(inventory);
     void IMultiplayerRuntimeHost.Queue(int peer, ProtocolMessageType type, byte[] payload) => Queue(peer, type, payload);
     void IMultiplayerRuntimeHost.SendToHost(ProtocolMessageType type, byte[] payload) { if (clientSession != null) clientSession.Send(type, payload); }
     void IMultiplayerRuntimeHost.ScheduleStop(float delay) => ScheduleStop(delay);
@@ -325,6 +326,9 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         if (clientSession != null) { clientSession.Dispose(); clientSession = null; }
         if (hostSession != null) { hostSession.Dispose(); hostSession = null; }
         if(hostLootScaleCoroutine!=null){StopCoroutine(hostLootScaleCoroutine);hostLootScaleCoroutine=null;}
+        ClearJoins(false);
+        clientContainerRevisions.Clear();
+        RuntimeEntities?.Reset();
         outgoing.Clear(); readyPeers.Clear(); pendingActions.Clear(); resyncedDropRequests.Clear();Players.Reset();SaveState.Reset();actionCache.Clear();cachedActionResults.Clear();cachedActionRejections.Clear();cachedActionOwners.Clear();missingEntities.Clear(); nextInventoryDelta=0f; nextProfileAutosave=0f; hostLootScaleScanComplete=false; hostLootScaleScanStarted=false; replication.RestoreSimulation(); replication.ResetDeltaDiagnostics(); clientCandidatesReady=false; clientCandidatesCount=0; clientCandidateDigest=string.Empty; lastBindingGeneration=-1; bindingAssembler=null;  ActiveClientSaveDirectory=string.Empty; sessionError=string.Empty; scheduledStopAt=0f; clientSaveLoadKicked=false; Combat?.Reset();
  Session.Reset();
  SetState(ConnectionState.Disconnected);
@@ -520,6 +524,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
 
     private void TickHost()
     {
+        PruneJoins();
         // 诊断：30 秒注册表巡检（确认主机世界是否仍在加载/实体数是否增长）
         if (Time.unscaledTime >= nextRegistryAudit)
         {
@@ -666,6 +671,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         hostLootScaleScanComplete = false;
         if (hostSession != null)
         {
+            ClearJoins(true);
             if (hostRegistryStabilizer != null) StopCoroutine(hostRegistryStabilizer);
             hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry()); // 新场景 → 重新稳定化并提交新代注册表
         }

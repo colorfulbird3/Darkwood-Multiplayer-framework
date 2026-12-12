@@ -118,14 +118,30 @@ public sealed class DarkwoodEntityReplication
     public void Rebuild(DarkwoodEntityScanner scanner){RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();ownerRefs.Clear();ownerResolved.Clear();deadCharacters.Clear();foreach(var c in scanner.ScanScene()){var id=scanner.ToPersistentId(c);if(!entities.ContainsKey(id))entities[id]=c;}}
     /// <summary>用主机权威注册表同一份扫描结果构建复制状态（避免 registry 与 replication 各扫一次）。</summary>
     public void Rebuild(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<EntityId, Component>> pairs){RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();ownerRefs.Clear();ownerResolved.Clear();deadCharacters.Clear();foreach(var pair in pairs)if(!entities.ContainsKey(pair.Key))entities[pair.Key]=pair.Value;}
-    public EntityStateWire[] CaptureAll(){var a=new List<EntityStateWire>();foreach(var pair in entities.ToArray()){var component=pair.Value;if(IsStale(component)){QueueAuthoritativeDespawn(pair.Key);continue;}EntityStateWire state;try{state=AttachPayloads(DarkwoodEntityStateAdapter.Capture(pair.Key,component,++revision),CaptureStatePayloads(pair.Key,component));}catch(Exception error){LogStale(pair.Key,component,"CaptureAll",error);continue;}a.Add(state);last[pair.Key]=state;}return a.ToArray();}
+    public EntityStateWire[] CaptureAll(bool updateBaseline = true)
+    {
+        var states = new List<EntityStateWire>();
+        foreach (var pair in entities.ToArray())
+        {
+            var component = pair.Value;
+            if (IsStale(component)) { QueueAuthoritativeDespawn(pair.Key); continue; }
+            // 并发快照沿用该实体最后广播的版本，不抬高新客户端的 stale 门槛。
+            var rev = !updateBaseline && last.TryGetValue(pair.Key, out var old) ? old.Revision : ++revision;
+            EntityStateWire state;
+            try { state = AttachPayloads(DarkwoodEntityStateAdapter.Capture(pair.Key, component, rev), CaptureStatePayloads(pair.Key, component)); }
+            catch (Exception error) { LogStale(pair.Key, component, "CaptureAll", error); continue; }
+            states.Add(state);
+            if (updateBaseline) last[pair.Key] = state;
+        }
+        return states.ToArray();
+    }
     public EntityStateWire[] CaptureDeltas(){var a=new List<EntityStateWire>();var changed=0;foreach(var pair in entities.ToArray()){var component=pair.Value;if(IsStale(component)){QueueAuthoritativeDespawn(pair.Key);continue;}
         EntityStatePayload[] payloads;
         try{payloads=CaptureStatePayloads(pair.Key,component);}catch(Exception error){LogStale(pair.Key,component,"CaptureDeltas",error);stalePending.Add(pair.Key);continue;}
         if(IsStateThrottled(payloads)){if(lastStateSync.TryGetValue(pair.Key,out var ls)&&Time.unscaledTime-ls<StateSyncIntervalSeconds)continue;lastStateSync[pair.Key]=Time.unscaledTime;}
         EntityStateWire state;try{state=AttachPayloads(DarkwoodEntityStateAdapter.Capture(pair.Key,component,last.TryGetValue(pair.Key,out var old)?old.Revision+1:++revision),payloads);}catch(Exception error){LogStale(pair.Key,component,"CaptureDeltas",error);stalePending.Add(pair.Key);continue;}if(!last.TryGetValue(pair.Key,out var old2)||Changed(old2,state)){a.Add(state);last[pair.Key]=state;changed++;KindSent[state.Kind]++;KindChanged[state.Kind]++;}}LastDeltaChangedCount=changed;LastDeltaSentCount=a.Count;return a.ToArray();}
     public void Apply(IEnumerable<EntityStateWire> states,bool immediate){Apply(states,immediate,out _);}
-    public ApplyStats Apply(IEnumerable<EntityStateWire> states,bool immediate,out ApplyStats stats)
+    public ApplyStats Apply(IEnumerable<EntityStateWire> states,bool immediate,out ApplyStats stats, bool strictPayload = false)
     {
         stats=new ApplyStats();ApplyingRemote=true;
         try
@@ -141,7 +157,7 @@ public sealed class DarkwoodEntityReplication
                     DarkwoodEntityStateAdapter.Apply(component,s,immediate,frozen,deadCharacters);
                     if (s.Payloads != null && s.Payloads.Length > 0)
                     {
-                        foreach (var payload in s.Payloads) ApplyStatePayload(id, component, payload);
+                        foreach (var payload in s.Payloads) ApplyStatePayload(id, component, payload, strictPayload);
                     }
                 }
                 catch(Exception error){LogStale(id,component,"Apply",error);continue;}
@@ -151,26 +167,26 @@ public sealed class DarkwoodEntityReplication
         finally{ApplyingRemote=false;}
         return stats;
     }
-    private void ApplyStatePayload(EntityId id, Component primary, EntityStatePayload payload)
+    private void ApplyStatePayload(EntityId id, Component primary, EntityStatePayload payload, bool strict)
     {
         if (payload.Schema == 0 || payload.Data == null) return;
         Component target = primary;
         try
         {
             var adapter = Adapters.ResolveBySchema(payload.Schema);
-            if (adapter == null) return;
+            if (adapter == null) { if (strict) throw new InvalidOperationException("missing payload adapter"); return; }
             if (!adapter.CanHandle(primary))
             {
                 // owner-binding：schema 对应注册型组件类型（Generator/Light 等）挂在绑定根上 → 定位后 apply。
                 var ownerType = Adapters.ComponentTypeForSchema(payload.Schema);
-                if (ownerType == null) return;
+                if (ownerType == null) { if (strict) throw new InvalidOperationException("unknown payload owner"); return; }
                 var owner = primary.GetComponentInChildren(ownerType, true);
-                if (owner == null) return;
+                if (owner == null) { if (strict) throw new InvalidOperationException("missing payload owner"); return; }
                 target = owner;
             }
             adapter.Apply(target, payload.Data);
         }
-        catch (Exception error) { LogStale(id, target, "ApplyStatePayload", error); }
+        catch (Exception error) { LogStale(id, target, "ApplyStatePayload", error); if (strict) throw; }
     }
     private string DescribeMissing(EntityId id,EntityStateWire s)
     {
@@ -186,7 +202,7 @@ public sealed class DarkwoodEntityReplication
     private readonly Dictionary<EntityId,EntityBindingEntryWire> descriptorByEntity=new Dictionary<EntityId,EntityBindingEntryWire>();
     public void Interpolate(float factor){foreach(var pair in targets){if(!entities.TryGetValue(pair.Key,out var c)||!(c is Character))continue;var s=pair.Value;c.transform.position=Vector3.Lerp(c.transform.position,new Vector3(s.X,s.Y,s.Z),Mathf.Clamp01(factor));c.transform.rotation=Quaternion.Slerp(c.transform.rotation,new Quaternion(s.Qx,s.Qy,s.Qz,s.Qw),Mathf.Clamp01(factor));}}
     public void RestoreSimulation(){/* P0 阶段 2：统一由代理状态仓库恢复（按原始 Enabled/Rigidbody 状态、幂等），frozen 仅清空集合 */World.CharacterProxyStateStore.RestoreAll();frozen.Clear();foreach(var c in deadCharacters)if(c!=null)c.enabled=true;deadCharacters.Clear();}
-    public EntityStateWire[] Snapshot()=>CaptureAll();
+    public EntityStateWire[] Snapshot(bool updateBaseline = true) => CaptureAll(updateBaseline);
 
     /// <summary>阶段二：事件即时广播用——对单个已绑定实体 Capture（更新 last 表）并返回 wire；未绑定/失效返回 null。</summary>
     public EntityStateWire? CaptureNow(EntityId id)
@@ -198,7 +214,24 @@ public sealed class DarkwoodEntityReplication
         last[id] = state;
         return state;
     }
-    public InventoryStateMessage[] CaptureInventorySnapshot(){var list=new List<InventoryStateMessage>();foreach(var pair in entities.ToArray()){var component=pair.Value;if(IsStale(component)){QueueAuthoritativeDespawn(pair.Key);continue;}if(!(component is Inventory inventory)||!DarkwoodEntityStateAdapter.IsShared(inventory))continue;uint current; containerRevisions.TryGetValue(pair.Key, out current); var rev=(uint)(current+1); InventoryStateMessage message;try{message=DarkwoodEntityStateAdapter.CaptureInventory(pair.Key,inventory,rev);}catch(Exception error){LogStale(pair.Key,inventory,"CaptureInventorySnapshot",error);continue;}list.Add(message);lastInventories[pair.Key]=message;containerRevisions[pair.Key]=rev;}return list.ToArray();}
+    public InventoryStateMessage[] CaptureInventorySnapshot(bool updateBaseline = true)
+    {
+        var list = new List<InventoryStateMessage>();
+        foreach (var pair in entities.ToArray())
+        {
+            var component = pair.Value;
+            if (IsStale(component)) { QueueAuthoritativeDespawn(pair.Key); continue; }
+            if (!(component is Inventory inventory) || !DarkwoodEntityStateAdapter.IsShared(inventory)) continue;
+            containerRevisions.TryGetValue(pair.Key, out var current);
+            var rev = updateBaseline ? current + 1 : current;
+            InventoryStateMessage message;
+            try { message = DarkwoodEntityStateAdapter.CaptureInventory(pair.Key, inventory, rev); }
+            catch (Exception error) { LogStale(pair.Key, inventory, "CaptureInventorySnapshot", error); continue; }
+            list.Add(message);
+            if (updateBaseline) { lastInventories[pair.Key] = message; containerRevisions[pair.Key] = rev; }
+        }
+        return list.ToArray();
+    }
     public InventoryStateMessage[] CaptureInventoryDeltas(){var list=new List<InventoryStateMessage>();foreach(var pair in entities.ToArray()){var component=pair.Value;if(IsStale(component)){QueueAuthoritativeDespawn(pair.Key);continue;}if(!(component is Inventory inventory)||!DarkwoodEntityStateAdapter.IsShared(inventory))continue;InventoryStateMessage previous=default!;bool hadPrevious=false;InventoryStateMessage next;try{hadPrevious=lastInventories.TryGetValue(pair.Key,out previous);uint current; containerRevisions.TryGetValue(pair.Key, out current); var rev = (uint)(current + 1); next=DarkwoodEntityStateAdapter.CaptureInventory(pair.Key,inventory,rev);}catch(Exception error){LogStale(pair.Key,inventory,"CaptureInventoryDeltas",error);continue;}if(!hadPrevious||!DarkwoodEntityStateAdapter.SlotsEqual(previous.Slots,next.Slots)){list.Add(next);lastInventories[pair.Key]=next;uint current; containerRevisions.TryGetValue(pair.Key, out current); containerRevisions[pair.Key]=(uint)(current+1);}}return list.ToArray();}
     public InventoryStateMessage[] CaptureInventories()=>CaptureInventorySnapshot();
     public bool Apply(InventoryStateMessage message){var id=new EntityId(message.Value,message.Persistent);if(!entities.TryGetValue(id,out var component)||!(component is Inventory inventory)||!DarkwoodEntityStateAdapter.IsShared(inventory))return false;if(lastInventories.TryGetValue(id,out var previous)&&message.Revision<previous.Revision)return true;var slots=new DarkwoodInventorySlot[message.Slots.Length];for(var i=0;i<slots.Length;i++){var s=message.Slots[i];slots[i]=new DarkwoodInventorySlot{Type=s.Type,Amount=s.Amount,Durability=s.Durability,Quality=s.Quality,Recipe=s.Recipe};}ApplyingRemote=true;try{DarkwoodInventoryAdapter.Apply(inventory,slots);lastInventories[id]=message;// v0.9.2 P0-2：让 containerRevisions 跟随 Apply 的 revision（不再从全局 revision 推）
