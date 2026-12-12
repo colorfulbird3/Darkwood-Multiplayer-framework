@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEngine;
+using DarkwoodMultiplayerFramework.Protocol;
 
 namespace DarkwoodMultiplayerFramework.DarkwoodAdapter.World;
 
@@ -23,11 +24,10 @@ public sealed class GenericItemStateAdapter : IWorldStateAdapter
     public bool HasChanged(byte[] o, byte[] n) { if (o == null || n == null || o.Length != n.Length) return true; for (var i = 0; i < o.Length; i++) if (o[i] != n[i]) return true; return false; }
     public void Apply(Component component, byte[] state)
     {
-        if (state == null || state.Length < 7 || component is not Item item) return;
-        using var r = new BinaryReader(new MemoryStream(state));
-        var destroyed = r.ReadBoolean(); var isOn = r.ReadBoolean(); var hasPower = r.ReadBoolean(); var searched = r.ReadBoolean();
+        var item = (Item)component;
+        var (destroyed, isOn, hasPower, searched, health, amount, enabled) = TypedWorldState.ReadItem(state);
         item.destroyed = destroyed; item.hasPower = hasPower; item.searched = searched;
-        item.health = Mathf.RoundToInt(r.ReadSingle()); item.invItemAmount = r.ReadInt32(); item.enabled = r.ReadBoolean();
+        item.health = health; item.invItemAmount = amount; item.enabled = enabled;
         // 幂等 isOn：绝不调用 switchMe()（toggle 语义）；直接赋值 + 让原版 Item.Update 读状态驱动视觉。
         // 注意：不走 turnOn()/turnOff()——它们经 Core.sendTriggerInfo 发 onTurnOn/onTurnOff 世界事件，
         // 在客户端本地重放会触发事件链（DarkwoodReplayTriggerGuard 只抑制 onTake/onPlace）。视觉型状态
@@ -65,11 +65,9 @@ public sealed class BearTrapStateAdapter : IWorldStateAdapter
     }
     public void Apply(Component component, byte[] state)
     {
-        if (state == null || state.Length < 7 || component is not Item item) return;
-        using var r = new BinaryReader(new MemoryStream(state));
-        var armed = r.ReadBoolean(); var destroyed = r.ReadBoolean();
-        var health = r.ReadSingle(); var triggered = r.ReadBoolean();
-        item.health = Mathf.RoundToInt(health);
+        var item = (Item)component;
+        var (armed, destroyed, health, triggered) = TypedWorldState.ReadTrap(state);
+        item.health = health;
         // 幂等赋值：绝不 toggle（switchMe 会翻转视觉造成两端反复）。
         if (item.isOn != armed) item.isOn = armed;
         if (item.destroyed != destroyed) item.destroyed = destroyed;
@@ -109,51 +107,80 @@ public sealed class BearTrapStateAdapter : IWorldStateAdapter
     public void ExitClientProxyMode(Component component) { }
 }
 
-/// <summary>Door typed：状态已由 legacy EntityStateWire（Flags: opened/barricaded/destroyed/blocked + health/StateA/StateB）同步，
-/// typed payload 无额外字段（返回空）。保留 dedicated adapter 以便归类/未来扩展 + 幂等字段确认。</summary>
 public sealed class DoorStateAdapter : IWorldStateAdapter
 {
     public ushort SchemaId => WorldStateSchemas.Door;
     public bool CanHandle(Component component) => component is Door;
-    public byte[] Capture(Component component) => Array.Empty<byte>();
-    public bool HasChanged(byte[] o, byte[] n) => false;
-    public void Apply(Component component, byte[] state) { }
+    public byte[] Capture(Component component)
+    {
+        var d = (Door)component;
+        var flags = (byte)((d.opened ? 1 : 0) | (d.blocked ? 2 : 0) | (d.barricaded ? 4 : 0)
+            | (d.destroyed ? 8 : 0) | (d.playerBarricade ? 16 : 0) | (d.orientationFlip ? 32 : 0));
+        return TypedWorldState.EncodeDoor(flags, d.health, d.barricadeHealth, d.barricadeState, d.rot);
+    }
+    public bool HasChanged(byte[] o, byte[] n) => !o.SequenceEqual(n);
+    public void Apply(Component component, byte[] state)
+    {
+        var d = (Door)component;
+        var (flags, health, barricadeHealth, barricadeState, rotation) = TypedWorldState.ReadDoor(state);
+        d.opened = (flags & 1) != 0; d.blocked = (flags & 2) != 0; d.barricaded = (flags & 4) != 0;
+        d.destroyed = (flags & 8) != 0; d.playerBarricade = (flags & 16) != 0; d.orientationFlip = (flags & 32) != 0;
+        d.health = health; d.barricadeHealth = barricadeHealth; d.barricadeState = barricadeState; d.rot = rotation;
+    }
     public void EnterClientProxyMode(Component component) { }
     public void ExitClientProxyMode(Component component) { }
 }
 
-/// <summary>Window typed：同 Door——状态由 legacy 同步（Flags/StateA/B），无额外 typed payload。</summary>
 public sealed class WindowStateAdapter : IWorldStateAdapter
 {
     public ushort SchemaId => WorldStateSchemas.Window;
     public bool CanHandle(Component component) => component is Window;
-    public byte[] Capture(Component component) => Array.Empty<byte>();
-    public bool HasChanged(byte[] o, byte[] n) => false;
-    public void Apply(Component component, byte[] state) { }
+    public byte[] Capture(Component component)
+    {
+        var w = (Window)component;
+        var flags = (byte)((w.barricaded ? 1 : 0) | (w.blocked ? 2 : 0) | (w.playerBarricade ? 4 : 0));
+        return TypedWorldState.EncodeWindow(flags, w.barricadeHealth, w.barricadeState);
+    }
+    public bool HasChanged(byte[] o, byte[] n) => !o.SequenceEqual(n);
+    public void Apply(Component component, byte[] state)
+    {
+        var w = (Window)component;
+        var (flags, health, progress) = TypedWorldState.ReadWindow(state);
+        w.barricaded = (flags & 1) != 0; w.blocked = (flags & 2) != 0; w.playerBarricade = (flags & 4) != 0;
+        w.barricadeHealth = health; w.barricadeState = progress;
+    }
     public void EnterClientProxyMode(Component component) { }
     public void ExitClientProxyMode(Component component) { }
 }
 
-/// <summary>
-/// Character typed：状态走 legacy（animation/flags/transform 已够大部分）；此 adapter 的核心职责是
-/// EnterClientProxyMode —— 客户端把 bound 非玩家 Character 修成纯视觉代理：
-/// 关闭所有"simulation owner"MonoBehaviour（AI/寻路/决策/攻击/传感器/移动），只保留渲染/动画/必要碰撞；
-/// Rigidbody → kinematic。Host 仍是唯一 AI authority。
-/// </summary>
+// Observations only. Never resolve a host Transform as a local target or run an AI decision on a proxy.
 public sealed class CharacterStateAdapter : IWorldStateAdapter
 {
-    // 保留给视觉/交互的组件类型（其它 MonoBehaviour 视为 simulation owner 关闭）。
-    private static readonly HashSet<string> VisualComponents = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "Renderer", "SpriteRenderer", "tk2dSprite", "tk2dSpriteAnimator", "Transform", "Collider2D",
-        "BoxCollider2D", "CircleCollider2D", "PolygonCollider2D", "CapsuleCollider2D",
-        "Rigidbody2D", "Animator", "Character", "CharBase", "Light", "AudioSource", "ParticleSystem",
-    };
     public ushort SchemaId => WorldStateSchemas.Character;
-    public bool CanHandle(Component component) => component is Character && component is not null && component.GetType() != typeof(Player);
-    public byte[] Capture(Component component) => Array.Empty<byte>(); // legacy 已足够，无附加 typed 状态
-    public bool HasChanged(byte[] o, byte[] n) => false;
-    public void Apply(Component component, byte[] state) { }
+    public bool CanHandle(Component component) => component is Character && component.GetType() != typeof(Player);
+    public byte[] Capture(Component component)
+    {
+        var c = (Character)component;
+        var p = c.lastKnownTargetPosition;
+        var flags = (ushort)((c.isBeingAlerted ? 1 : 0) | (c.canSeeEnemyFar ? 2 : 0) | (c.canSeeEnemyNear ? 4 : 0)
+            | (c.lostSightOfEnemy ? 8 : 0) | (c.enemyInSight ? 16 : 0) | (c.agitated ? 32 : 0)
+            | (c.scared ? 64 : 0) | (c.sleeping ? 128 : 0) | (c.wakingUp ? 256 : 0) | (c.hiding ? 512 : 0)
+            | (c.dodging ? 1024 : 0) | (c.defensive ? 2048 : 0) | (c.aiming ? 4096 : 0));
+        return TypedWorldState.EncodeCharacter((int)c.behaviour, flags, p.x, p.y, p.z);
+    }
+    public bool HasChanged(byte[] o, byte[] n) => !o.SequenceEqual(n);
+    public void Apply(Component component, byte[] state)
+    {
+        var c = (Character)component;
+        var (mode, flags, x, y, z) = TypedWorldState.ReadCharacter(state);
+        c.behaviour = (Character.Behaviour)mode;
+        c.lastKnownTargetPosition = new Vector3(x, y, z);
+        c.isBeingAlerted = (flags & 1) != 0; c.canSeeEnemyFar = (flags & 2) != 0; c.canSeeEnemyNear = (flags & 4) != 0;
+        c.lostSightOfEnemy = (flags & 8) != 0; c.enemyInSight = (flags & 16) != 0; c.agitated = (flags & 32) != 0;
+        c.scared = (flags & 64) != 0; c.sleeping = (flags & 128) != 0; c.wakingUp = (flags & 256) != 0;
+        c.hiding = (flags & 512) != 0; c.dodging = (flags & 1024) != 0; c.defensive = (flags & 2048) != 0;
+        c.aiming = (flags & 4096) != 0;
+    }
     public void EnterClientProxyMode(Component component)
     {
         // P0 阶段 2：统一由 CharacterProxyStateStore 记录原始状态并禁用模拟组件（幂等、可完整恢复）。
@@ -187,7 +214,8 @@ public sealed class GeneratorStateAdapter : IWorldStateAdapter
     public bool HasChanged(byte[] o, byte[] n) { if (o == null || n == null || o.Length != n.Length) return true; for (var i = 0; i < o.Length; i++) if (o[i] != n[i]) return true; return false; }
     public void Apply(Component component, byte[] state)
     {
-        if (state == null || state.Length < 6 || component is not Generator g) return;
+        TypedWorldState.Validate(SchemaId, state);
+        var g = (Generator)component;
         using var r = new BinaryReader(new MemoryStream(state));
         var isOn = r.ReadBoolean(); var fuel = r.ReadSingle(); var lowPower = r.ReadBoolean();
         bool changed = g.isOn != isOn || Math.Abs(g.fuel - fuel) > 0.01f || g.lowPower != lowPower;
@@ -195,18 +223,14 @@ public sealed class GeneratorStateAdapter : IWorldStateAdapter
         // turnOn()/turnOff()，让「本地电源网络」给本地灯 restorePower/powerDown —— 否则客户端灯永远不会亮。
         var shouldTurnOn = isOn && !g.isOn;
         var shouldTurnOff = !isOn && g.isOn;
-        // 幂等赋值（禁止 toggle）；fuel 为 Host 权威值（客户端绝不 drain——但 turnOn 后本地 drain 会被下一次 Host fuel 覆盖）。
-        if (g.isOn != isOn) g.isOn = isOn;
+        // Vanilla checks the old isOn flag before refreshing its power network.
         g.fuel = fuel;
-        if (g.lowPower != lowPower) g.lowPower = lowPower;
+        if (shouldTurnOn && fuel > 0) g.turnOn();
+        else if (shouldTurnOff) g.turnOff();
+        g.isOn = isOn;
+        g.lowPower = lowPower;
         var item = g.GetComponent<Item>();
-        if (item != null && item.isOn != isOn) item.isOn = isOn;
-        try
-        {
-            if (shouldTurnOn) g.turnOn();
-            else if (shouldTurnOff) g.turnOff();
-        }
-        catch (Exception) { /* 镜像电源执行失败不影响权威字段 */ }
+        if (item != null) item.isOn = isOn;
         if (changed) DarkwoodAdapterRuntime.LogMessage($"[GENERATOR] id={component.gameObject.name} running={isOn} fuel={fuel:F0} powered={!lowPower} source=Host{(shouldTurnOn ? " +mirror-turnOn" : shouldTurnOff ? " +mirror-turnOff" : "")}");
     }
     public void EnterClientProxyMode(Component component) { /* 客户端仅视觉代理：fuel 由 Host 权威广播，绝不本地 drain */ }
@@ -229,7 +253,8 @@ public sealed class LightStateAdapter : IWorldStateAdapter
     public bool HasChanged(byte[] o, byte[] n) { if (o == null || n == null || o.Length != n.Length) return true; for (var i = 0; i < o.Length; i++) if (o[i] != n[i]) return true; return false; }
     public void Apply(Component component, byte[] state)
     {
-        if (state == null || state.Length < 6 || component is not ItemLight l) return;
+        TypedWorldState.Validate(SchemaId, state);
+        var l = (ItemLight)component;
         using var r = new BinaryReader(new MemoryStream(state));
         var on = r.ReadBoolean(); var dest = r.ReadSingle(); var poweringDown = r.ReadBoolean(); var lowPower = r.ReadBoolean();
         bool changed = (l.light != null && l.light.enabled != on) || Math.Abs(l.destLightIntensity - dest) > 0.001f || l.poweringDown != poweringDown || l.lowPower != lowPower;
@@ -242,4 +267,11 @@ public sealed class LightStateAdapter : IWorldStateAdapter
     }
     public void EnterClientProxyMode(Component component) { }
     public void ExitClientProxyMode(Component component) { }
+}
+
+// Generator.drainFuel() is subscribed by turnOn even on a mirrored generator.
+[HarmonyLib.HarmonyPatch(typeof(Generator), nameof(Generator.drainFuel))]
+internal static class HostFuelDrainPatch
+{
+    private static bool Prefix() => DarkwoodAdapterRuntime.Instance?.IsClient != true;
 }

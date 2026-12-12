@@ -33,14 +33,14 @@ public interface IWorldStateAdapter
 public static class WorldStateSchemas
 {
     public const ushort Legacy = 0;       // 无 typed payload（旧字段语义）
-    public const ushort Character = 1;
-    public const ushort Door = 2;
-    public const ushort Window = 3;
-    public const ushort GenericItem = 4;
-    public const ushort BearTrap = 5;
+    public const ushort Character = DarkwoodMultiplayerFramework.Protocol.TypedWorldState.Character;
+    public const ushort Door = DarkwoodMultiplayerFramework.Protocol.TypedWorldState.Door;
+    public const ushort Window = DarkwoodMultiplayerFramework.Protocol.TypedWorldState.Window;
+    public const ushort GenericItem = DarkwoodMultiplayerFramework.Protocol.TypedWorldState.Item;
+    public const ushort BearTrap = DarkwoodMultiplayerFramework.Protocol.TypedWorldState.BearTrap;
     public const ushort DroppedItem = 6;
-    public const ushort Generator = 7;
-    public const ushort Light = 8;
+    public const ushort Generator = DarkwoodMultiplayerFramework.Protocol.TypedWorldState.Generator;
+    public const ushort Light = DarkwoodMultiplayerFramework.Protocol.TypedWorldState.Light;
 }
 
 /// <summary>按注册顺序优先匹配（具体 adapter 先注册，通用适配器放最后；逐个取第一个 CanHandle）。</summary>
