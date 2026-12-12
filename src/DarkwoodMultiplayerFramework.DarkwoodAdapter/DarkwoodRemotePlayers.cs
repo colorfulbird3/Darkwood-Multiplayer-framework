@@ -36,9 +36,44 @@ public sealed class DarkwoodRemotePlayers
     public void Remove(int playerId){if(!avatars.TryGetValue(playerId,out var avatar))return;if(avatar.Root!=null)UnityEngine.Object.Destroy(avatar.Root);avatars.Remove(playerId);}
     private Avatar Create(int id,Player player)
     {
-        var root=new GameObject("RemotePlayer_"+id);UnityEngine.Object.DontDestroyOnLoad(root);root.transform.position=player.transform.position;root.transform.rotation=player.transform.rotation;root.layer=player.torsoAnimator!=null?player.torsoAnimator.gameObject.layer:player.gameObject.layer;var avatar=new Avatar{Root=root,Target=root.transform.position,Rotation=root.transform.rotation,LastSeen=Time.unscaledTime};if(player.torsoAnimator!=null){var torso=CloneVisual(player.torsoAnimator.gameObject,player.transform,root.transform,"Torso");avatar.Torso=torso.GetComponent<tk2dSpriteAnimator>()??torso.GetComponentInChildren<tk2dSpriteAnimator>(true);}if(player.legs!=null){var legs=CloneVisual(player.legs,player.transform,root.transform,"Legs");avatar.Legs=legs.GetComponent<tk2dSpriteAnimator>()??legs.GetComponentInChildren<tk2dSpriteAnimator>(true);}Logger?.Invoke($"远端模型已创建：玩家 {id}，渲染器 {root.GetComponentsInChildren<Renderer>(true).Length}，动画器 {root.GetComponentsInChildren<tk2dSpriteAnimator>(true).Length}，层级 {root.layer}。");return avatar;
+        var root = new GameObject("RemotePlayer_" + id);
+        root.SetActive(false);
+        try
+        {
+            UnityEngine.Object.DontDestroyOnLoad(root);
+            root.transform.position = player.transform.position;
+            root.transform.rotation = player.transform.rotation;
+            root.layer = player.torsoAnimator != null ? player.torsoAnimator.gameObject.layer : player.gameObject.layer;
+            var avatar = new Avatar { Root = root, Target = root.transform.position, Rotation = root.transform.rotation, LastSeen = Time.unscaledTime };
+            if (player.torsoAnimator != null)
+                avatar.Torso = CloneVisual(player.torsoAnimator.gameObject, player.transform, root.transform, "Torso");
+            if (player.legs != null)
+                avatar.Legs = CloneVisual(player.legs, player.transform, root.transform, "Legs");
+            root.SetActive(true);
+            Logger?.Invoke($"远端模型已创建：玩家 {id}，渲染器 {root.GetComponentsInChildren<Renderer>(true).Length}，动画器 {root.GetComponentsInChildren<tk2dSpriteAnimator>(true).Length}，层级 {root.layer}。");
+            return avatar;
+        }
+        catch
+        {
+            UnityEngine.Object.Destroy(root);
+            throw;
+        }
     }
-    private static GameObject CloneVisual(GameObject source,Transform playerRoot,Transform remoteRoot,string name){var clone=UnityEngine.Object.Instantiate(source);clone.name=name;clone.transform.SetParent(remoteRoot,false);clone.transform.localPosition=playerRoot.InverseTransformPoint(source.transform.position);clone.transform.localRotation=Quaternion.Inverse(playerRoot.rotation)*source.transform.rotation;clone.transform.localScale=DivideScale(source.transform.lossyScale,remoteRoot.lossyScale);SetLayerRecursive(clone,source.layer);Sanitize(clone);CopyRendererState(source,clone);clone.SetActive(true);return clone;}
+
+    private static tk2dSpriteAnimator? CloneVisual(GameObject source, Transform playerRoot, Transform remoteRoot, string name)
+    {
+        // The parent is inactive during Instantiate, so copied gameplay scripts never get OnEnable.
+        var clone = UnityEngine.Object.Instantiate(source, remoteRoot, false);
+        clone.name = name;
+        clone.transform.localPosition = playerRoot.InverseTransformPoint(source.transform.position);
+        clone.transform.localRotation = Quaternion.Inverse(playerRoot.rotation) * source.transform.rotation;
+        clone.transform.localScale = DivideScale(source.transform.lossyScale, remoteRoot.lossyScale);
+        SetLayerRecursive(clone, source.layer);
+        Sanitize(clone);
+        CopyRendererState(source, clone);
+        clone.SetActive(true);
+        return clone.GetComponentInChildren<tk2dSpriteAnimator>(true);
+    }
     private static void Sanitize(GameObject go){foreach(var c in go.GetComponentsInChildren<Collider>(true))c.enabled=false;foreach(var r in go.GetComponentsInChildren<Rigidbody>(true)){r.isKinematic=true;r.detectCollisions=false;}foreach(var a in go.GetComponentsInChildren<AudioSource>(true))a.enabled=false;foreach(var l in go.GetComponentsInChildren<Light>(true))l.enabled=false;foreach(var behaviour in go.GetComponentsInChildren<MonoBehaviour>(true))behaviour.enabled=behaviour.GetType().Name.StartsWith("tk2d",StringComparison.Ordinal);foreach(var renderer in go.GetComponentsInChildren<Renderer>(true))renderer.enabled=!IsExcludedVisual(renderer.gameObject);}
     private static void CopyRendererState(GameObject source,GameObject clone){var from=source.GetComponentsInChildren<Renderer>(true);var to=clone.GetComponentsInChildren<Renderer>(true);for(var i=0;i<Math.Min(from.Length,to.Length);i++){if(IsExcludedVisual(from[i].gameObject)||IsExcludedVisual(to[i].gameObject)){to[i].enabled=false;continue;}to[i].sharedMaterials=from[i].sharedMaterials;to[i].sortingLayerID=from[i].sortingLayerID;to[i].sortingOrder=from[i].sortingOrder;var properties=new MaterialPropertyBlock();from[i].GetPropertyBlock(properties);to[i].SetPropertyBlock(properties);to[i].enabled=from[i].enabled;}}
     private static bool IsExcludedVisual(GameObject go){var value=go.name.ToLowerInvariant();return value.Contains("shadow")||value.Contains("mask")||value.Contains("dark")||value.Contains("light")||value.Contains("fog")||value.Contains("effect")||value.Contains("glow")||value.Contains("flash")||value.Contains("aim");}

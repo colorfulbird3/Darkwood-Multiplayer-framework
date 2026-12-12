@@ -28,6 +28,8 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Awake()
     {
+        var auto = Environment.GetEnvironmentVariable("DMF_AUTOTEST");
+        if (auto == "host" || auto == "client") Application.logMessageReceived += TraceMeshError;
         harmony = new Harmony(Guid);
         // 加固（0.8.9.3-hotfix）：逐 patch 类隔离安装——任何单个 hook（参数名不匹配/目标方法缺失）失败时
         // 只记错误并继续，绝不再让 PatchAll 抛异常中断整个 Awake（否则后续 AddComponent 全部不执行，
@@ -183,8 +185,16 @@ public sealed class Plugin : BaseUnityPlugin
         yield break;
     }
 
+    private void TraceMeshError(string message, string stack, LogType type)
+    {
+        if (type != LogType.Error || !message.Contains("Mesh.colors is out of bounds")) return;
+        Application.logMessageReceived -= TraceMeshError;
+        Logger.LogWarning("[AUTOTEST-MESH] " + stack + Environment.StackTrace);
+    }
+
     private void OnDestroy()
     {
+        Application.logMessageReceived -= TraceMeshError;
         harmony?.UnpatchSelf();
         harmony = null;
         if (runtimeObject != null)

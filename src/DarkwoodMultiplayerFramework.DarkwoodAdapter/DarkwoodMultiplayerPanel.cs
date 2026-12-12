@@ -262,10 +262,11 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             if (!string.IsNullOrEmpty(runtime.TransferProgress)) GUILayout.Label("进度        " + runtime.TransferProgress, mutedStyle!);
             GUILayout.Label("连接地址    " + runtime.ConfiguredAddress + ":" + runtime.ConfiguredPort);
             GUILayout.Label("玩家 ID     " + runtime.LocalPeerId);
-            GUILayout.Label("就绪玩家    " + runtime.ReadyPeerCount);
+            if (runtime.IsHost) GUILayout.Label("就绪玩家    " + runtime.ReadyPeerCount);
             GUILayout.Label("场景        " + runtime.CurrentScene);
-            GUILayout.Label("实体注册表  " + runtime.RegistryCount + (runtime.RegistryDigest.Length > 10 ? "  " + runtime.RegistryDigest.Substring(0, 10) + "..." : string.Empty));
-            GUILayout.Label("握手完成    " + (runtime.HandshakeComplete ? "是" : "否"));
+            if (runtime.IsClient) GUILayout.Label("已绑定实体  " + runtime.replication.BoundEntityCount);
+            else GUILayout.Label("实体注册表  " + runtime.RegistryCount + (runtime.RegistryDigest.Length > 10 ? "  " + runtime.RegistryDigest.Substring(0, 10) + "..." : string.Empty));
+            if (runtime.IsClient) GUILayout.Label("握手完成    " + (runtime.HandshakeComplete ? "是" : "否"));
             GUILayout.Space(8f);
             GUILayout.Label("动作统计", statusStyle!);
             GUILayout.Label("已接受 " + runtime.AcceptedActionCount + "   已拒绝 " + runtime.RejectedActionCount + "   重复 " + runtime.DuplicateActionCount);

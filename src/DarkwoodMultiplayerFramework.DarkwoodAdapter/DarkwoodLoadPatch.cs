@@ -82,12 +82,16 @@ public static class DarkwoodLoadFinishedPatch
     /// <summary>新客户端会话开始时重置（由 LoadDownloadedSave 设置 ClientSaveLoadPending 时调用）。</summary>
     internal static void ResetAttempts() { LoadAttempts = 0; EntryRealtime = 0f; }
 
-    public static bool Prefix(SaveManager __instance)
+    // WorldGenerator always passes Load() to StartCoroutine, including a rejected duplicate.
+    private static System.Collections.IEnumerator CompletedLoad() { yield break; }
+
+    public static bool Prefix(SaveManager __instance, ref System.Collections.IEnumerator __result)
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
         if (runtime == null || !runtime.IsClient || !runtime.ClientSaveLoadPending) return true;
         if (LoadAttempts >= 1)
         {
+            __result = CompletedLoad();
             DarkwoodAdapterRuntime.LogMessage($"[LOAD-FIX] 忽略重复的 SaveManager.Load（本会话已加载过一次，第 {LoadAttempts + 1} 次被拒绝，防世界对象双份）。");
             return false;
         }
