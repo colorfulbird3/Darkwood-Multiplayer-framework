@@ -59,8 +59,9 @@ public sealed class DarkwoodRemotePlayers
                 avatar.Torso = CloneVisual(player.torsoAnimator.gameObject, player.transform, root.transform, "Torso");
             if (player.legs != null)
                 avatar.Legs = CloneVisual(player.legs, player.transform, root.transform, "Legs");
+            var detachedMeshes = DetachLightMeshes(root);
             root.SetActive(true);
-            Logger?.Invoke($"远端模型已创建：玩家 {id}，渲染器 {root.GetComponentsInChildren<Renderer>(true).Length}，动画器 {root.GetComponentsInChildren<tk2dSpriteAnimator>(true).Length}，层级 {root.layer}。");
+            Logger?.Invoke($"远端模型已创建：玩家 {id}，渲染器 {root.GetComponentsInChildren<Renderer>(true).Length}，动画器 {root.GetComponentsInChildren<tk2dSpriteAnimator>(true).Length}，层级 {root.layer}，已分离灯光网格 {detachedMeshes}。");
             return avatar;
         }
         catch
@@ -84,6 +85,23 @@ public sealed class DarkwoodRemotePlayers
         clone.SetActive(true);
         return clone.GetComponentInChildren<tk2dSpriteAnimator>(true);
     }
+    private static int DetachLightMeshes(GameObject root)
+    {
+        // Instantiate shares Mesh references. Even disabled Light2D components destroy
+        // their _mesh in OnDestroy, which would invalidate the local player's light.
+        var count = 0;
+        foreach (var light in root.GetComponentsInChildren<Light2D>(true))
+        {
+            if (light._mesh != null) count++;
+            light._mesh = null;
+            var filter = light.GetComponent<MeshFilter>();
+            if (filter != null) filter.sharedMesh = null;
+            var renderer = light.GetComponent<MeshRenderer>();
+            if (renderer != null) renderer.enabled = false;
+        }
+        return count;
+    }
+
     private static void Sanitize(GameObject go){foreach(var c in go.GetComponentsInChildren<Collider>(true))c.enabled=false;foreach(var r in go.GetComponentsInChildren<Rigidbody>(true)){r.isKinematic=true;r.detectCollisions=false;}foreach(var a in go.GetComponentsInChildren<AudioSource>(true))a.enabled=false;foreach(var l in go.GetComponentsInChildren<Light>(true))l.enabled=false;foreach(var behaviour in go.GetComponentsInChildren<MonoBehaviour>(true))behaviour.enabled=behaviour.GetType().Name.StartsWith("tk2d",StringComparison.Ordinal);foreach(var renderer in go.GetComponentsInChildren<Renderer>(true))renderer.enabled=!IsExcludedVisual(renderer.gameObject);}
     private static void CopyRendererState(GameObject source,GameObject clone){var from=source.GetComponentsInChildren<Renderer>(true);var to=clone.GetComponentsInChildren<Renderer>(true);for(var i=0;i<Math.Min(from.Length,to.Length);i++){if(IsExcludedVisual(from[i].gameObject)||IsExcludedVisual(to[i].gameObject)){to[i].enabled=false;continue;}to[i].sharedMaterials=from[i].sharedMaterials;to[i].sortingLayerID=from[i].sortingLayerID;to[i].sortingOrder=from[i].sortingOrder;var properties=new MaterialPropertyBlock();from[i].GetPropertyBlock(properties);to[i].SetPropertyBlock(properties);to[i].enabled=from[i].enabled;}}
     private static bool IsExcludedVisual(GameObject go){var value=go.name.ToLowerInvariant();return value.Contains("shadow")||value.Contains("mask")||value.Contains("dark")||value.Contains("light")||value.Contains("fog")||value.Contains("effect")||value.Contains("glow")||value.Contains("flash")||value.Contains("aim");}
