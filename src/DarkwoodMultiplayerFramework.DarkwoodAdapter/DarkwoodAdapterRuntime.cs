@@ -331,6 +331,14 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         if(hostLootScaleCoroutine!=null){StopCoroutine(hostLootScaleCoroutine);hostLootScaleCoroutine=null;}
         ClearJoins(false);
         clientContainerRevisions.Clear();
+        commitHandlers?.ReleasePeer(null);
+        AppliedInventoryRevisions.Clear();
+        lastLocalInventoryRevision.Clear();
+        inventoryDirty = false;
+        containerDirty.Clear();
+        reportedRemoval.Clear();
+        pendingLocalDropByToken.Clear();
+        PendingLocalDropInventory = null;
         RuntimeEntities?.Reset();
         outgoing.Clear(); readyPeers.Clear(); pendingActions.Clear(); resyncedDropRequests.Clear();Players.Reset();SaveState.Reset();actionCache.Clear();cachedActionResults.Clear();cachedActionRejections.Clear();cachedActionOwners.Clear();missingEntities.Clear(); nextInventoryDelta=0f; nextProfileAutosave=0f; hostLootScaleScanComplete=false; hostLootScaleScanStarted=false; replication.RestoreSimulation(); replication.ResetDeltaDiagnostics(); clientCandidatesReady=false; clientCandidatesCount=0; clientCandidateDigest=string.Empty; lastBindingGeneration=-1; bindingAssembler=null;  ActiveClientSaveDirectory=string.Empty; sessionError=string.Empty; scheduledStopAt=0f; clientSaveLoadKicked=false; Combat?.Reset();
  Session.Reset();

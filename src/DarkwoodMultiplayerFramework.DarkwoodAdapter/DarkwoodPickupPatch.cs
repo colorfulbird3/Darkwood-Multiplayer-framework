@@ -14,99 +14,44 @@ namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 [HarmonyPatch(typeof(Item), nameof(Item.getDroppedItem))]
 internal static class DarkwoodPickupPatch
 {
-    // Prefix 期间记录的运行时实体 ID（transfer 完成后 Item 可能被 destroy）
-    private static System.Collections.Generic.HashSet<ulong> pendingPickupRuntimeIds
-        = new System.Collections.Generic.HashSet<ulong>();
-
-    private static void Prefix(Item __instance)
+    private sealed class PickupSource
     {
-        var runtime = DarkwoodAdapterRuntime.Instance;
-        if (runtime == null || !(runtime.IsClient || runtime.IsHost) || runtime.State != ConnectionState.Ready || __instance == null) return;
-        if (runtime.IsClient) runtime.log?.LogInfo($"[PICKUP-LOCAL] Item.getDroppedItem ENTER");
-        if (runtime.replication.TryGetId(__instance, out var rid))
-        {
-            lock (pendingPickupRuntimeIds) pendingPickupRuntimeIds.Add(rid.Value);
-            if (runtime.IsClient) runtime.log?.LogInfo($"[PICKUP-LOCAL] 已记录 pre runtime=0x{rid.Value:X8} persistent={rid.IsPersistent}");
-        }
-        else if (runtime.IsClient)
-        {
-            runtime.log?.LogInfo($"[PICKUP-LOCAL] __instance 未注册到 replication（可能是本地对象或非 Host Entity），后续 Postfix 可能跳过 PickupCommit");
-        }
+        internal EntityId Id;
+        internal string Type = string.Empty;
+        internal int Amount;
     }
 
-    private static void Postfix(Item __instance)
+    private static void Prefix(Inventory ___inventory, out PickupSource? __state)
+    {
+        __state = null;
+        var runtime = DarkwoodAdapterRuntime.Instance;
+        if (runtime == null || runtime.State != ConnectionState.Ready || ___inventory == null ||
+            ___inventory.slots == null || ___inventory.slots.Count == 0 ||
+            !runtime.replication.TryGetId(___inventory, out var id)) return;
+        var item = ___inventory.slots[0].invItem;
+        if (!InvItemClass.isNull(item) && item.amount > 0)
+            __state = new PickupSource { Id = id, Type = item.type, Amount = item.amount };
+    }
+
+    private static void Postfix(Inventory ___inventory, PickupSource? __state)
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
-        if (runtime == null || runtime.State != ConnectionState.Ready) return;
-
-        // v0.9.1：主机本地拾取 → 立即广播 RuntimeEntityDespawn（不再等 5 秒扫描），客户端掉落物即时消失。
+        if (runtime == null || runtime.State != ConnectionState.Ready || __state == null) return;
+        // getDroppedItem returns void. A retained source stack means no complete transfer.
+        if (___inventory != null && ___inventory.slots.Count > 0 && !InvItemClass.isNull(___inventory.slots[0].invItem)) return;
+        var id = __state.Id;
         if (runtime.IsHost)
         {
-            ulong ridH = 0; bool perH = false;
-            if (__instance != null && runtime.replication.TryGetId(__instance, out var ridHObj)) { ridH = ridHObj.Value; perH = ridHObj.IsPersistent; }
-            else
-            {
-                lock (pendingPickupRuntimeIds) { foreach (var v in pendingPickupRuntimeIds) { ridH = v; break; } pendingPickupRuntimeIds.Clear(); }
-            }
-            if (ridH != 0 && !perH)
-            {
-                try
-                {
-                    runtime.replication.UnregisterRuntimeEntity(new EntityId(ridH, false));
-                    var msg = new RuntimeEntityDespawnMessage(ridH, runtime.serverTick, RuntimeEntityDespawnReason.Collected);
-                    var payload = ReplicationProtocolCodec.Encode(msg);
-                    foreach (var pid in runtime.ReadyPeersSnapshot) runtime.Queue(pid, ProtocolMessageType.RuntimeEntityDespawn, payload);
-                    runtime.log?.LogInfo($"[DROP] 主机拾取即时 despawn：runtime=0x{ridH:X8} peers={runtime.ReadyPeersSnapshot.Length}");
-                }
-                catch (Exception error) { runtime.log?.LogWarning($"[DROP] 主机拾取 despawn 失败：{error.Message}"); }
-            }
+            if (!id.IsPersistent && runtime.RuntimeEntities.BroadcastDespawn(id.Value, RuntimeEntityDespawnReason.Collected))
+                runtime.replication.UnregisterRuntimeEntity(id);
             return;
         }
         if (!runtime.IsClient) return;
-
-        // 尝试直接从 __instance 取 rid
-        ulong rid = 0;
-        bool persistent = false;
-        if (__instance != null && runtime.replication.TryGetId(__instance, out var ridObj))
-        {
-            rid = ridObj.Value;
-            persistent = ridObj.IsPersistent;
-        }
-        else
-        {
-            // 从 pending 列表恢复（Item 可能已被原版 destroy）
-            lock (pendingPickupRuntimeIds)
-            {
-                // 取任意一个（最近的拾取）
-                foreach (var v in pendingPickupRuntimeIds) { rid = v; break; }
-                pendingPickupRuntimeIds.Clear();
-            }
-        }
-        if (rid == 0)
-        {
-            runtime.log?.LogInfo("[PICKUP] 拾取对象非 Host Runtime Entity（可能是本地对象或已 destroy），跳过 PickupCommit。");
-            return;
-        }
-        // 原版 getDroppedItem 后 Item 内的物品已经入背包（transferItemAllToPlayer）；Item GameObject 可能被 destroy。
-        // 我们通过 Player.Instance.Inventory 反查最近加入的物品类型/数量，作为 ItemType/Amount 上报。
-        var player = Player.Instance;
-        if (player == null || player.Inventory == null) return;
-        string itemType = string.Empty;
-        int amount = 0;
-        // 取第一个非空槽（如果出现新物品就是它）
-        for (var i = 0; i < player.Inventory.slots.Count; i++)
-        {
-            var s = player.Inventory.slots[i];
-            if (s == null || s.invItem == null || InvItemClass.isNull(s.invItem)) continue;
-            itemType = s.invItem.type ?? string.Empty;
-            amount = s.invItem.amount;
-            break;
-        }
-        if (string.IsNullOrEmpty(itemType))
-        {
-            runtime.log?.LogWarning($"[PICKUP] 已 transfer 但 Player.Inventory 仍为空（异常），runtime=0x{rid:X8} 不上报。");
-            return;
-        }
+        var rid = id.Value;
+        var persistent = id.IsPersistent;
+        var itemType = __state.Type;
+        var amount = __state.Amount;
+        runtime.ForgetPickedInventory(id);
         var selfPeer = runtime.clientSession?.PeerId ?? 0;
         if (selfPeer <= 0) return;
         var rev = runtime.NextLocalInventoryRevision(selfPeer);

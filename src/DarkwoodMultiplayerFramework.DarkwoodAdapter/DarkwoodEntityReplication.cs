@@ -20,7 +20,7 @@ public sealed class DarkwoodEntityReplication
     private readonly Dictionary<EntityId,float> lastStateSync=new Dictionary<EntityId,float>(); private const float StateSyncIntervalSeconds=1f;
     // ── owner-binding（Phase 2）：绑定根上的复合 typed 组件（Generator/Light 等）发现缓存 + 多 payload 捕获/应用 ──
     private readonly Dictionary<EntityId, Component[]> ownerRefs = new Dictionary<EntityId, Component[]>();
-    private void ForgetOwnerRefs(EntityId id) { ownerRefs.Remove(id); lastStateSync.Remove(id); }
+    private void ForgetOwnerRefs(EntityId id) { ownerRefs.Remove(id); lastStateSync.Remove(id); containerRevisions.Remove(id); }
     private Component[] ResolveOwnerComponents(EntityId id, Component primary)
     {
         if (ownerRefs.TryGetValue(id, out var list) && !Array.Exists(list, c => c == null)) return list;
@@ -166,9 +166,9 @@ public sealed class DarkwoodEntityReplication
     public IEnumerable<KeyValuePair<EntityId,Component>> AllEntities=>entities;
     /// <summary>World State Adapter registry（typed 业务状态；Capture 时附加、Apply 时调用）。</summary>
     public WorldStateAdapterRegistry Adapters { get; } = new WorldStateAdapterRegistry();
-    public void Rebuild(DarkwoodEntityScanner scanner){RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();foreach(var c in scanner.ScanScene()){var id=scanner.ToPersistentId(c);if(!entities.ContainsKey(id))entities[id]=c;}}
+    public void Rebuild(DarkwoodEntityScanner scanner){RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();containerRevisions.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();foreach(var c in scanner.ScanScene()){var id=scanner.ToPersistentId(c);if(!entities.ContainsKey(id))entities[id]=c;}}
     /// <summary>用主机权威注册表同一份扫描结果构建复制状态（避免 registry 与 replication 各扫一次）。</summary>
-    public void Rebuild(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<EntityId, Component>> pairs){RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();foreach(var pair in pairs)if(!entities.ContainsKey(pair.Key))entities[pair.Key]=pair.Value;}
+    public void Rebuild(System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<EntityId, Component>> pairs){RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();containerRevisions.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();foreach(var pair in pairs)if(!entities.ContainsKey(pair.Key))entities[pair.Key]=pair.Value;}
     public EntityStateWire[] CaptureAll(bool updateBaseline = true)
     {
         ownerRefs.Clear();
@@ -296,10 +296,10 @@ public sealed class DarkwoodEntityReplication
             if (IsStale(component)) { QueueAuthoritativeDespawn(pair.Key); continue; }
             if (!(component is Inventory inventory) || !DarkwoodEntityStateAdapter.IsShared(inventory)) continue;
             containerRevisions.TryGetValue(pair.Key, out var current);
-            var rev = updateBaseline ? current + 1 : current;
+            var rev = current == 0 ? 1u : current;
             InventoryStateMessage message;
             try { message = DarkwoodEntityStateAdapter.CaptureInventory(pair.Key, inventory, rev); }
-            catch (Exception error) { LogStale(pair.Key, inventory, "CaptureInventorySnapshot", error); continue; }
+            catch (Exception error) { LogStale(pair.Key, inventory, "CaptureInventorySnapshot", error); throw; }
             list.Add(message);
             if (updateBaseline) { lastInventories[pair.Key] = message; containerRevisions[pair.Key] = rev; }
         }
@@ -309,7 +309,7 @@ public sealed class DarkwoodEntityReplication
     public InventoryStateMessage[] CaptureInventories()=>CaptureInventorySnapshot();
     public bool Apply(InventoryStateMessage message){var id=new EntityId(message.Value,message.Persistent);if(!entities.TryGetValue(id,out var component)||!(component is Inventory inventory)||!DarkwoodEntityStateAdapter.IsShared(inventory))return false;if(lastInventories.TryGetValue(id,out var previous)&&message.Revision<previous.Revision)return true;var slots=new DarkwoodInventorySlot[message.Slots.Length];for(var i=0;i<slots.Length;i++){var s=message.Slots[i];slots[i]=new DarkwoodInventorySlot{Type=s.Type,Amount=s.Amount,Durability=s.Durability,Quality=s.Quality,Recipe=s.Recipe};}ApplyingRemote=true;try{DarkwoodInventoryAdapter.Apply(inventory,slots);lastInventories[id]=message;// v0.9.2 P0-2：让 containerRevisions 跟随 Apply 的 revision（不再从全局 revision 推）
         containerRevisions[id]=(uint)message.Revision;return true;}catch(Exception error){LogStale(id,inventory,"Apply(Inventory)",error);return false;}finally{ApplyingRemote=false;}}
-    public bool TryGetInventoryState(EntityId id,out InventoryStateMessage state){if(entities.TryGetValue(id,out var component)&&component is Inventory inventory){state=DarkwoodEntityStateAdapter.CaptureInventory(id,inventory,lastInventories.TryGetValue(id,out var known)?known.Revision:0);return true;}state=default;return false;}
+    public bool TryGetInventoryState(EntityId id,out InventoryStateMessage state){if(entities.TryGetValue(id,out var component)&&component is Inventory inventory){state=DarkwoodEntityStateAdapter.CaptureInventory(id,inventory,GetContainerRevision(id));return true;}state=default;return false;}
     // v0.9.2 P0-2/P0-3：CaptureAuthoritativeInventory 写回 containerRevisions（不再写全局 revision）；新增重载 cid + newRevision 用于冲突 reconcile
     public InventoryStateMessage CaptureAuthoritativeInventory(EntityId id){
         if(!entities.TryGetValue(id,out var component)||!(component is Inventory inventory))throw new InvalidOperationException("Inventory entity does not exist.");
@@ -324,11 +324,8 @@ public sealed class DarkwoodEntityReplication
     public uint EnsureContainerRevision(EntityId id){uint v; if(containerRevisions.TryGetValue(id, out v)) return v; containerRevisions[id]=1; return 1;}
     public uint IncrementContainerRevision(EntityId id){uint v; if(!containerRevisions.TryGetValue(id, out v)) v=0; var nv=(uint)(v+1); containerRevisions[id]=nv; return nv;}
     // v0.9.2 P0-3：仅当实体存在时返回 true；不抛异常；用于 reconcile/广播
-    public bool TryCaptureAuthoritativeInventory(EntityId id, out InventoryStateMessage message){
-        if(!entities.TryGetValue(id,out var component)||!(component is Inventory inventory)){message=default; return false;}
-        uint current; containerRevisions.TryGetValue(id, out current); var nextRevision = (uint)(current + 1);
-        message=DarkwoodEntityStateAdapter.CaptureInventory(id,inventory,nextRevision);lastInventories[id]=message;containerRevisions[id]=nextRevision;return true;
-    }
+    public bool TryCaptureAuthoritativeInventory(EntityId id, out InventoryStateMessage message)
+        => TryGetInventoryState(id, out message);
     public InventoryStateMessage CaptureAuthoritativeInventory(Inventory inventory){if(inventory==null)throw new ArgumentNullException(nameof(inventory));var tempId=new EntityId(0,false);var message=DarkwoodEntityStateAdapter.CaptureInventory(tempId,inventory,++revision);return message;}
 
     /// <summary>为运行时容器（不在 entities 注册表内）捕获库存状态，用于 RuntimeEntitySpawn 的 InitialState。</summary>
@@ -412,7 +409,7 @@ public sealed class DarkwoodEntityReplication
     public void BindFromManifest(EntityBindingEntryWire[] entries, EntityBindingOutcome outcome, Component[] localCandidates)
     {
         RestoreSimulation();
-        entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();descriptorByEntity.Clear();
+        entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();containerRevisions.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();descriptorByEntity.Clear();
         foreach(var pair in outcome.Pairs)
         {
             var entry=entries[pair.EntryIndex];
@@ -436,7 +433,7 @@ public sealed class DarkwoodEntityReplication
     public int RegistryGeneration {get;private set;}
     public int BoundEntityCount => entities.Count;
     /// <summary>注册表代际换代：清空全部绑定与状态（收到新 generation manifest / 场景切换时）。</summary>
-    public void BeginNewGeneration(int generation){RegistryGeneration=generation;RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();descriptorByEntity.Clear();ResetDeltaDiagnostics();}
+    public void BeginNewGeneration(int generation){RegistryGeneration=generation;RestoreSimulation();entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();containerRevisions.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();descriptorByEntity.Clear();ResetDeltaDiagnostics();}
     public bool TryGetDescriptor(EntityId id,out EntityBindingEntryWire entry)=>descriptorByEntity.TryGetValue(id,out entry);
     /// <summary>枚举已绑定的权威描述符（主机快照缺失诊断用）。</summary>
     public IEnumerable<EntityBindingEntryWire> BoundDescriptors=>descriptorByEntity.Values;

@@ -491,6 +491,8 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         if (!replication.TryGetComponent(id, out var component) || component == null || component.gameObject == null)
         { log?.LogWarning($"[A3-REMOVE] peer={peer} 请求移除的实体已不存在 id={id}"); return; }
+        if (!id.IsPersistent || !(component is Item || (component is Inventory inv && DarkwoodEntityStateAdapter.IsShared(inv))))
+        { log?.LogWarning($"[A3-REMOVE] denied non-item id={id}"); return; }
         log?.LogInfo($"[A3-REMOVE] peer={peer} 请求移除持久世界物 id={id} name={component.name} → Host 销毁（权威 despawn 将广播）。");
         try { UnityEngine.Object.Destroy(component.gameObject); }
         catch (Exception error) { log?.LogWarning($"[A3-REMOVE] Host 销毁失败 id={id}: {error.Message}"); }
@@ -684,7 +686,7 @@ public sealed partial class DarkwoodAdapterRuntime
     // v0.9.2 P0-1：客户端缓存每个共享容器最后已知 revision（来自 WorldSnapshot Apply / InventoryState Apply / ContainerCommitAck / ContainerReconcile）
     private readonly Dictionary<EntityId, uint> clientContainerRevisions = new Dictionary<EntityId, uint>();
     public uint GetClientContainerRevision(EntityId id) { uint v; return clientContainerRevisions.TryGetValue(id, out v) ? v : 0; }
-    public void SeedClientContainerRevision(EntityId id, uint rev) { if (rev == 0) rev = 1; clientContainerRevisions[id] = rev; }
+    public void SeedClientContainerRevision(EntityId id, uint rev) { if (rev == 0) rev = 1; if (rev > GetClientContainerRevision(id)) clientContainerRevisions[id] = rev; }
 
     // ── v0.9.2 Trusted Client 迁移：客户端禁发旧 Player/Held Authority Action（保留 codec 兼容）──
     private void WarnLegacyAuthorityAction(int peer, ActionKindWire kind)
@@ -697,6 +699,11 @@ public sealed partial class DarkwoodAdapterRuntime
     private bool inventoryDirty;
     private readonly HashSet<EntityId> containerDirty = new HashSet<EntityId>();
     private float nextDirtyReportAt;
+    internal void ForgetPickedInventory(EntityId id)
+    {
+        lock (containerDirty) containerDirty.Remove(id);
+        if (id.IsPersistent) reportedRemoval.Add(unchecked((long)id.Value));
+    }
     public void MarkContainerOrInventoryChangedEx(Inventory? inv)
     {
         // v0.9.2 P0-8：ApplyingRemote 时所有 MarkDirty 都被阻断——阻止 echo commit 反馈环

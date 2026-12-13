@@ -12,7 +12,7 @@ public static class ContainerRevisionGate
     public static bool TryAdvance(ulong expected, ulong current, out ulong next)
     {
         next = current;
-        if (expected != current + 1) return false;
+        if (current == ulong.MaxValue || expected != current + 1) return false;
         next = current + 1;
         return true;
     }

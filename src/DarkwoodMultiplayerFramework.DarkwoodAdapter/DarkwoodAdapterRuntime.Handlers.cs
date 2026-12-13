@@ -15,6 +15,7 @@ public sealed partial class DarkwoodAdapterRuntime
     // ── 0.8.9 第三刀：MessageRouter 处理器注册 ──────────────────────────────
     private readonly NetworkMessageRouter router = new NetworkMessageRouter();
 
+    private HostCommitHandlers? commitHandlers;
     private void RegisterMessageHandlers()
     {
         router.Register(new HostSaveHandlers(this));
@@ -22,7 +23,7 @@ public sealed partial class DarkwoodAdapterRuntime
         router.Register(new HostPlayerHandlers(this));
         router.Register(new HostActionHandlers(this));
         router.Register(new HostInventoryHandlers(this));
-        router.Register(new HostCommitHandlers(this));
+        router.Register(commitHandlers = new HostCommitHandlers(this));
         router.Register(new ClientCommitHandlers(this));
         router.Register(new ClientTestHandlers(this));
         router.Register(new HostRescueHandlers(this));
@@ -177,31 +178,10 @@ public sealed partial class DarkwoodAdapterRuntime
         private readonly DarkwoodAdapterRuntime runtime;
         public HostInventoryHandlers(DarkwoodAdapterRuntime runtime) => this.runtime = runtime;
 
-        public bool Handles(ProtocolMessageType type) => type == ProtocolMessageType.InventoryState || type == ProtocolMessageType.PlayerInventoryState || type == ProtocolMessageType.GuestProfileApplied || type == ProtocolMessageType.ContainerStateReport;
+        public bool Handles(ProtocolMessageType type) => runtime.IsHost && (type == ProtocolMessageType.InventoryState || type == ProtocolMessageType.PlayerInventoryState || type == ProtocolMessageType.GuestProfileApplied || type == ProtocolMessageType.ContainerStateReport);
 
         public void Handle(PeerContext peer, ProtocolEnvelope envelope)
         {
-            if (envelope.MessageType == ProtocolMessageType.ContainerStateReport)
-            {
-                // v0.9 Trusted Client：客户端已本地原版执行容器操作 → Host 应用该容器权威状态并广播（冲突后到优先）。
-                InventoryStateMessage msg;
-                try { msg = ReplicationProtocolCodec.DecodeInventoryState(envelope.Payload); }
-                catch (Exception error) { runtime.log?.LogWarning($"[CONTAINER] 容器快照上报解码失败：{error.Message}"); return; }
-                var cid = new EntityId(msg.Value, msg.Persistent);
-                if (!runtime.replication.TryGetInventory(cid, out var container) || container == null)
-                { runtime.log?.LogWarning($"[CONTAINER] 容器快照上报：实体 {msg.Value:X8} 未绑定，忽略。"); return; }
-                try
-                {
-                    var slots = new DarkwoodInventorySlot[msg.Slots.Length];
-                    for (var i = 0; i < slots.Length; i++) { var s = msg.Slots[i]; slots[i] = new DarkwoodInventorySlot { Type = s.Type, Amount = s.Amount, Durability = s.Durability, Quality = s.Quality, Recipe = s.Recipe }; }
-                    DarkwoodInventoryAdapter.Apply(container, slots);
-                    try { container.refreshItems(); } catch (Exception) { }
-                    runtime.BroadcastInventory(runtime.CaptureAuthoritativeInventoryForHost(cid));
-                    runtime.log?.LogInfo($"[CONTAINER] recv peer={peer.PeerId} id={cid.Value:X8} slots={msg.Slots.Length} → 已应用并广播权威状态。");
-                }
-                catch (Exception error) { runtime.log?.LogWarning($"[CONTAINER] 容器快照应用失败（{cid.Value:X8}）：{error.Message}"); }
-                return;
-            }
             if (envelope.MessageType == ProtocolMessageType.GuestProfileApplied)
             {
                 // P0-2：客户端已应用 Host GuestProfile 权威背包 → 开放该 peer 的 inventory 漂移收敛（此后上报内容才允许更新 shadow）。
@@ -228,16 +208,8 @@ public sealed partial class DarkwoodAdapterRuntime
             }
             var inventory = ReplicationProtocolCodec.DecodeInventoryState(envelope.Payload);
             var id = new EntityId(inventory.Value, inventory.Persistent);
-            // v0.9.2 P0-9：客户端接收 Host 广播的 InventoryState 时，apply 后 seed 自己的 clientContainerRevisions（防止下次 commit 用错 base）
-            if (!runtime.IsHost)
-            {
-                if (runtime.replication.Apply(inventory))
-                {
-                    runtime.SeedClientContainerRevision(id, (uint)inventory.Revision);
-                    runtime.SyncHealth.IncEntityDeltaRecv();
-                }
-                return;
-            }
+            if (!runtime.replication.TryGetInventory(id, out var target) || target == null ||
+                !DarkwoodEntityStateAdapter.IsShared(target) || inventory.Revision > uint.MaxValue) return;
             if (runtime.replication.TryGetInventoryState(id, out var current) && !ContainerRevisionGate.TryAdvance(inventory.Revision, current.Revision, out _))
             {
                 runtime.log?.LogWarning($"容器并发冲突：ID={inventory.Value:X16}，玩家 {peer.PeerId} 基于版本 {inventory.Revision}，主机当前 {current.Revision}——拒绝该次上报并回权威状态。");
@@ -251,7 +223,7 @@ public sealed partial class DarkwoodAdapterRuntime
             else
             {
                 runtime.JoinRecordInventory(inventory, envelope.Payload);
-                foreach (var readyPeer in runtime.ReadyPeersSnapshot) runtime.Queue(readyPeer, ProtocolMessageType.InventoryState, envelope.Payload);
+                foreach (var readyPeer in runtime.ReadyPeersSnapshot) if (readyPeer != peer.PeerId) runtime.Queue(readyPeer, ProtocolMessageType.InventoryState, envelope.Payload);
                 runtime.log?.LogInfo($"主机已应用客户端容器状态并转发：ID={inventory.Value:X16}，玩家 {peer.PeerId}，版本 {inventory.Revision}，槽位 {inventory.Slots.Length}。");
             }
         }
@@ -314,106 +286,117 @@ public sealed partial class DarkwoodAdapterRuntime
         // v0.9.2 P0-6：原子事务 commit。Host 先校验所有 container baseRevision → 全部一致才 Apply；任一 conflict → 整个事务 Reconcile。
         private void HandleInventoryTransactionCommit(PeerContext peer, InventoryTransactionCommitMessage msg)
         {
-            var pid = CanonicalPlayer(peer.PeerId, msg.PlayerId);
-            if (pid != msg.PlayerId) runtime.log?.LogWarning($"[TX-RECV] peer={peer.PeerId} msg.PlayerId={msg.PlayerId} 不一致，使用 peer.PeerId={pid}。");
-            runtime.SyncHealth.IncContainerTxRecv(msg.ContainerMutations.Length);
-
-            // 第一阶段：所有 baseRevision 校验（不 Apply）
-            var acceptedContainers = new List<ContainerReconcileMessage>(msg.ContainerMutations.Length);
-            var conflicts = new List<ContainerReconcileMessage>();
-            var appliedEntities = new List<EntityId>(msg.ContainerMutations.Length);
-            for (var i = 0; i < msg.ContainerMutations.Length; i++)
+            var pid = peer.PeerId;
+            var key = (pid, msg.TransactionId);
+            if (accepted.TryGetValue(key, out var previous))
             {
-                var cm = msg.ContainerMutations[i];
-                var cid = new EntityId(cm.ContainerValue, cm.ContainerPersistent);
-                if (!runtime.replication.TryGetInventory(cid, out var container) || container == null)
-                {
-                    runtime.log?.LogWarning($"[TX-CONFLICT] peer={peer.PeerId} container=0x{cm.ContainerValue:X8} base={cm.BaseRevision} reason=ENTITY_NOT_FOUND");
-                    if (!runtime.replication.TryCaptureAuthoritativeInventory(cid, out var canonical)) canonical = new InventoryStateMessage(cm.ContainerValue, cm.ContainerPersistent, 0, Array.Empty<InventorySlotWire>());
-                    conflicts.Add(new ContainerReconcileMessage(msg.TransactionId, cm.ContainerValue, cm.ContainerPersistent, (uint)canonical.Revision, canonical.Slots));
-                    continue;
-                }
-                uint hostRev = runtime.replication.GetContainerRevision(cid);
-                if (hostRev == 0) { hostRev = runtime.replication.EnsureContainerRevision(cid); }
-                if (cm.BaseRevision != hostRev)
-                {
-                    runtime.log?.LogWarning($"[TX-CONFLICT] peer={peer.PeerId} container=0x{cm.ContainerValue:X8} baseRev={cm.BaseRevision} hostRev={hostRev} reason=REVISION_MISMATCH");
-                    if (runtime.replication.TryCaptureAuthoritativeInventory(cid, out var canonical)) conflicts.Add(new ContainerReconcileMessage(msg.TransactionId, cm.ContainerValue, cm.ContainerPersistent, (uint)canonical.Revision, canonical.Slots));
-                    else conflicts.Add(new ContainerReconcileMessage(msg.TransactionId, cm.ContainerValue, cm.ContainerPersistent, hostRev, Array.Empty<InventorySlotWire>()));
-                    continue;
-                }
-                acceptedContainers.Add(new ContainerReconcileMessage(msg.TransactionId, cm.ContainerValue, cm.ContainerPersistent, 0, cm.Slots)); // newRevision 稍后写
-                appliedEntities.Add(cid);
-            }
-
-            if (conflicts.Count > 0)
-            {
-                // 整事务回滚——不 Apply 任何 container
-                runtime.SyncHealth.IncContainerTxConflict(conflicts.Count);
-                // 玩家背包也回滚
-                if (msg.Backpack != null && msg.Hotbar != null && msg.Backpack.Length > 0)
-                {
-                    if (msg.PlayerInventoryRevision > GetLastAcceptedPlayerRev(pid))
-                    {
-                        runtime.Players.RebuildInventoryFromSnapshot(pid, msg.Backpack, msg.Hotbar, msg.PlayerInventoryRevision);
-                        lastAcceptedPlayerInventoryRevision[pid] = msg.PlayerInventoryRevision;
-                    }
-                }
-                // 推 TransactionReconcile 给发起方（携带真实 EntityId，不再 EntityId=0）
-                var reconcile = new TransactionReconcileMessage(msg.TransactionId, pid, msg.PlayerInventoryRevision, msg.Backpack, msg.Hotbar, conflicts.ToArray());
-                runtime.Queue(peer.PeerId, ProtocolMessageType.TransactionReconcile, ReplicationProtocolCodec.Encode(reconcile));
-                runtime.log?.LogWarning($"[TX-RECONCILE] peer={peer.PeerId} tid={msg.TransactionId} conflicts={conflicts.Count}/{msg.ContainerMutations.Length} → 整事务回滚，已广播 TransactionReconcile。");
+                foreach (var reply in previous) runtime.Queue(pid, ProtocolMessageType.ContainerCommitAck, reply);
                 return;
             }
-
-            // 第二阶段：全部通过 → Apply 玩家背包 + 所有 containers，并发 ContainerCommitAck 给发起方
-            if (msg.Backpack != null && msg.Hotbar != null && msg.Backpack.Length > 0)
+            if (!runtime.Players.TryGetInventory(pid, out var shadow)) throw new InvalidOperationException("Missing player shadow");
+            var playerBefore = shadow.CaptureState(pid);
+            var mutations = msg.ContainerMutations;
+            runtime.SyncHealth.IncContainerTxRecv(mutations.Length);
+            var bases = new List<(EntityId id, uint expected, uint current)>();
+            var before = new List<InventoryStateMessage>();
+            var after = new List<InventoryStateMessage>();
+            var hasOwner = msg.Backpack.Length != 0 || msg.Hotbar.Length != 0;
+            var valid = msg.TransactionId != Guid.Empty && (!hasOwner || msg.PlayerInventoryRevision > GetLastAcceptedPlayerRev(pid));
+            foreach (var cm in mutations)
             {
-                if (msg.PlayerInventoryRevision > GetLastAcceptedPlayerRev(pid))
+                var id = new EntityId(cm.ContainerValue, cm.ContainerPersistent);
+                if (!runtime.replication.TryGetInventory(id, out var inv) || inv == null || inv.slots == null ||
+                    !DarkwoodEntityStateAdapter.IsShared(inv))
                 {
-                    lastAcceptedPlayerInventoryRevision[pid] = msg.PlayerInventoryRevision;
+                    valid = false;
+                    continue;
+                }
+                var current = runtime.replication.EnsureContainerRevision(id);
+                bases.Add((id, cm.BaseRevision, current));
+                before.Add(DarkwoodEntityStateAdapter.CaptureInventory(id, inv, current));
+            }
+            var committed = false;
+            try
+            {
+                committed = valid && ContainerCommitBatch.TryApply(bases, index =>
+                {
+                    var entry = bases[index];
+                    if (!runtime.replication.TryGetInventory(entry.id, out var inv) || inv == null)
+                        throw new InvalidOperationException("Container disappeared");
+                    var contents = mutations[index].Slots;
+                    DarkwoodInventoryAdapter.Apply(inv, DarkwoodEntityStateAdapter.ToDarkwoodSlots(contents));
+                    var result = runtime.replication.CaptureAuthoritativeInventoryWithRevision(entry.id, entry.current + 1);
+                    if (result.Slots.Length < contents.Length ||
+                        !DarkwoodEntityStateAdapter.SlotsEqual(result.Slots.Take(contents.Length).ToArray(), contents) ||
+                        result.Slots.Skip(contents.Length).Any(slot => !string.IsNullOrEmpty(slot.Type)))
+                        throw new InvalidDataException("Container readback differs");
+                    after.Add(result);
+                }, index =>
+                {
+                    var entry = bases[index];
+                    if (!runtime.replication.TryGetInventory(entry.id, out var inv) || inv == null)
+                        throw new InvalidOperationException("Container missing during rollback");
+                    DarkwoodInventoryAdapter.Apply(inv, DarkwoodEntityStateAdapter.ToDarkwoodSlots(before[index].Slots));
+                    runtime.replication.CaptureAuthoritativeInventoryWithRevision(entry.id, entry.current);
+                }, () =>
+                {
+                    if (!hasOwner) return;
                     runtime.Players.RebuildInventoryFromSnapshot(pid, msg.Backpack, msg.Hotbar, msg.PlayerInventoryRevision);
-                }
+                    lastAcceptedPlayerInventoryRevision[pid] = msg.PlayerInventoryRevision;
+                });
             }
-            var containerBroadcasts = new List<InventoryStateMessage>(msg.ContainerMutations.Length);
-            var containerAcks = new List<ContainerCommitAckMessage>(msg.ContainerMutations.Length);
-            for (var i = 0; i < msg.ContainerMutations.Length; i++)
+            catch (AggregateException error)
             {
-                var cm = msg.ContainerMutations[i];
-                var cid = new EntityId(cm.ContainerValue, cm.ContainerPersistent);
-                if (!runtime.replication.TryGetInventory(cid, out var container) || container == null) continue;
-                var slots = new DarkwoodInventorySlot[cm.Slots.Length];
-                for (var k = 0; k < slots.Length; k++) { var s = cm.Slots[k]; slots[k] = new DarkwoodInventorySlot { Type = s.Type, Amount = s.Amount, Durability = s.Durability, Quality = s.Quality, Recipe = s.Recipe }; }
-                try
+                runtime.Players.RebuildInventoryFromSnapshot(pid, playerBefore.Backpack, playerBefore.Hotbar, playerBefore.Revision);
+                runtime.log?.LogWarning($"[TX-ROLLBACK] peer={pid} failures={error.InnerExceptions.Count}: {error.Message}");
+                if (error.InnerExceptions.Count > 1)
                 {
-                    DarkwoodInventoryAdapter.Apply(container, slots);
-                    try { container.refreshItems(); } catch (Exception) { }
-                    uint newRev = runtime.replication.IncrementContainerRevision(cid);
-                    var canonical = runtime.replication.CaptureAuthoritativeInventoryWithRevision(cid, newRev);
-                    containerBroadcasts.Add(canonical);
-                    containerAcks.Add(new ContainerCommitAckMessage(msg.TransactionId, cm.ContainerValue, cm.ContainerPersistent, newRev));
-                    runtime.log?.LogInfo($"[TX-ACCEPT] peer={peer.PeerId} container=0x{cm.ContainerValue:X8} {cm.BaseRevision}→{newRev} source=ClientCommit({pid})");
+                    runtime.Queue(pid, ProtocolMessageType.Error, ReplicationProtocolCodec.Encode(new ProtocolErrorMessage("RESYNC_REQUIRED","Container rollback incomplete")));
+                    return;
                 }
-                catch (Exception error) { runtime.log?.LogWarning($"[TX-APPLY-FAIL] container=0x{cm.ContainerValue:X8} {error.Message}"); }
             }
-            // 广播权威 container state 给所有 Client（含发起方——发起方通过 ContainerCommitAck 更新 cache，广播保证一致性）
-            foreach (var cs in containerBroadcasts)
+            if (!committed)
             {
-                runtime.BroadcastInventory(cs);
+                var corrections = before.Select(s => new ContainerReconcileMessage(msg.TransactionId, s.Value, s.Persistent,
+                    (uint)s.Revision, s.Slots)).ToArray();
+                var reconcile = new TransactionReconcileMessage(msg.TransactionId, pid,
+                    Math.Max(playerBefore.Revision, GetLastAcceptedPlayerRev(pid)), playerBefore.Backpack, playerBefore.Hotbar, corrections);
+                runtime.SyncHealth.IncContainerTxConflict(mutations.Length);
+                runtime.Queue(pid, ProtocolMessageType.TransactionReconcile, ReplicationProtocolCodec.Encode(reconcile));
+                runtime.log?.LogWarning($"[TX-RECONCILE] peer={pid} tid={msg.TransactionId} containers={corrections.Length}");
+                return;
             }
-            // ContainerCommitAck 给发起方：每个容器一条 ack，让 clientContainerRevisions 同步
-            foreach (var ack in containerAcks) runtime.Queue(peer.PeerId, ProtocolMessageType.ContainerCommitAck, ReplicationProtocolCodec.Encode(ack));
-            runtime.SyncHealth.IncContainerTxAccepted(acceptedContainers.Count);
-            runtime.log?.LogInfo($"[TX-COMMIT-OK] peer={peer.PeerId} tid={msg.TransactionId} containers={acceptedContainers.Count} → 原子 Apply 完成 + Acks + 广播。");
+            var replies = after.Select(s => ReplicationProtocolCodec.Encode(new ContainerCommitAckMessage(
+                msg.TransactionId, s.Value, s.Persistent, (uint)s.Revision))).ToArray();
+            if (accepted.Count >= 512) accepted.Remove(accepted.Keys.First());
+            accepted.Add(key, replies);
+            foreach (var state in after) runtime.BroadcastInventory(state, pid);
+            foreach (var reply in replies) runtime.Queue(pid, ProtocolMessageType.ContainerCommitAck, reply);
+            runtime.SyncHealth.IncContainerTxAccepted(after.Count);
+            runtime.log?.LogInfo($"[TX-ACCEPT] peer={pid} tid={msg.TransactionId} containers={after.Count}");
         }
 
-        // 兼容旧 ContainerCommit（已被 InventoryTransactionCommit 替代；保留 codec 防遗留客户端）
+        private readonly Dictionary<(int peer, Guid transaction), byte[][]> accepted = new();
+        internal void ReleasePeer(int? peer)
+        {
+            if (!peer.HasValue)
+            {
+                lastAcceptedPlayerInventoryRevision.Clear();
+                localDropTokenSeen.Clear();
+                accepted.Clear();
+                return;
+            }
+            lastAcceptedPlayerInventoryRevision.Remove(peer.Value);
+            foreach (var key in accepted.Keys.Where(k => k.peer == peer.Value).ToArray()) accepted.Remove(key);
+            foreach (var key in localDropTokenSeen.Keys.Where(k => k.PeerId == peer.Value).ToArray()) localDropTokenSeen.Remove(key);
+        }
+
         private void HandleContainerCommitLegacy(PeerContext peer, ContainerCommitMessage msg)
         {
             var pid = CanonicalPlayer(peer.PeerId, msg.PlayerId);
             runtime.log?.LogWarning($"[LEGACY-CONTAINER-COMMIT] peer={peer.PeerId} 仍发送旧 ContainerCommit——应改用 InventoryTransactionCommit。");
             var cid = new EntityId(msg.ContainerValue, msg.ContainerPersistent);
-            if (!runtime.replication.TryGetInventory(cid, out var container) || container == null) return;
+            if (!runtime.replication.TryGetInventory(cid, out var container) || container == null || !DarkwoodEntityStateAdapter.IsShared(container)) return;
             uint hostRev = runtime.replication.GetContainerRevision(cid);
             if (hostRev == 0) hostRev = runtime.replication.EnsureContainerRevision(cid);
             if ((uint)msg.BaseContainerRevision != hostRev)
@@ -432,7 +415,7 @@ public sealed partial class DarkwoodAdapterRuntime
             try { container.refreshItems(); } catch (Exception) { }
             uint newRev = runtime.replication.IncrementContainerRevision(cid);
             var broadcast = runtime.replication.CaptureAuthoritativeInventoryWithRevision(cid, newRev);
-            runtime.BroadcastInventory(broadcast);
+            runtime.BroadcastInventory(broadcast, pid);
             runtime.Queue(peer.PeerId, ProtocolMessageType.ContainerCommitAck, ReplicationProtocolCodec.Encode(new ContainerCommitAckMessage(msg.TransactionId, msg.ContainerValue, msg.ContainerPersistent, newRev)));
             if (msg.BackpackAfter != null && msg.BackpackAfter.Length > 0)
             {
@@ -450,7 +433,15 @@ public sealed partial class DarkwoodAdapterRuntime
             var rid = new EntityId(msg.RuntimeEntityId, msg.Persistent);
             var ent = runtime.RuntimeEntities;
             bool entityExisted = false;
-            if (ent != null && ent.TryGetRuntimeEntity(rid, out _)) entityExisted = true;
+            if (ent != null && ent.TryGetRuntimeEntity(rid, out var source) && source != null
+                && runtime.replication.TryGetInventory(rid, out var inventory) && inventory != null
+                && inventory.invType == Inventory.InvType.itemInv && inventory.slots.Count > 0)
+            {
+                var item = inventory.slots[0].invItem;
+                entityExisted = !InvItemClass.isNull(item) && item.type == msg.ItemType && item.amount == msg.Amount &&
+                    msg.PlayerInventoryRevision > GetLastAcceptedPlayerRev(pid) &&
+                    (msg.Persistent || (ent.Registry.TryGet(msg.RuntimeEntityId, out var record) && record.Kind == RuntimeEntityKind.DroppedItem));
+            }
             runtime.SyncHealth.IncPickupCommitRecv();
             runtime.log?.LogInfo($"[PICKUP-COMMIT-RECV] peer={peer.PeerId} runtime=0x{rid.Value:X8} type={msg.ItemType} x{msg.Amount} rev={msg.PlayerInventoryRevision}");
             if (entityExisted)
@@ -459,13 +450,20 @@ public sealed partial class DarkwoodAdapterRuntime
                 // 旧实现只 BroadcastDespawn（registry.Remove + 广播），从不销毁主机场景里的本体 GameObject，
                 // 造成「客户端捡走后主机实体永久残留」。仅 runtime 实体（!Persistent）走销毁；
                 // persistent 世界物品仍走既有 legacy 移除链路。
-                UnityEngine.GameObject hostRoot = null;
-                if (!msg.Persistent)
+                var hostRoot = runtime.replication.TryGetBinding(rid, out var b) ? b.Root : null;
+                if (msg.Persistent)
                 {
-                    try { if (runtime.replication.TryGetBinding(rid, out var b) && b.Root != null) hostRoot = b.Root; } catch (Exception) { }
+                    var removed = runtime.replication.ForceDespawn(rid);
+                    var payload = ReplicationProtocolCodec.Encode(new EntityDeltaMessage(runtime.CurrentScene, ++runtime.serverTick,
+                        Array.Empty<EntityStateWire>(), new[] { removed }));
+                    runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.EntityDelta, payload);
+                    foreach (var rp in runtime.ReadyPeersSnapshot) runtime.Queue(rp, ProtocolMessageType.EntityDelta, payload);
                 }
-                ent.BroadcastDespawn(msg.RuntimeEntityId, RuntimeEntityDespawnReason.Collected);
-                runtime.replication.UnregisterRuntimeEntity(rid);
+                else
+                {
+                    ent!.BroadcastDespawn(msg.RuntimeEntityId, RuntimeEntityDespawnReason.Collected);
+                    runtime.replication.UnregisterRuntimeEntity(rid);
+                }
                 if (hostRoot != null)
                 {
                     try { UnityEngine.Object.Destroy(hostRoot); }
@@ -490,17 +488,17 @@ public sealed partial class DarkwoodAdapterRuntime
         }
 
         private struct DropTokenKey : System.IEquatable<DropTokenKey> { public int PeerId; public ulong Token; public DropTokenKey(int p, ulong t){PeerId=p;Token=t;} public bool Equals(DropTokenKey o)=>PeerId==o.PeerId&&Token==o.Token; public override bool Equals(object o)=>o is DropTokenKey k&&Equals(k); public override int GetHashCode()=>PeerId.GetHashCode()^Token.GetHashCode(); }
-        private readonly Dictionary<DropTokenKey, int> localDropTokenSeen = new Dictionary<DropTokenKey, int>();
+        private readonly Dictionary<DropTokenKey, byte[]> localDropTokenSeen = new();
         private void HandleDropCommit(PeerContext peer, DropCommitMessage msg)
         {
             var pid = CanonicalPlayer(peer.PeerId, msg.PlayerId);
             var key = new DropTokenKey(pid, msg.LocalDropToken);
-            int last; if (localDropTokenSeen.TryGetValue(key, out last))
+            if (localDropTokenSeen.TryGetValue(key, out var savedAck))
             {
-                runtime.log?.LogInfo($"[DROP-COMMIT-DUP] peer={pid} token=0x{msg.LocalDropToken:X8} 已处理过（last rev {last}），忽略重复。");
+                runtime.Queue(pid, ProtocolMessageType.DropCommitAck, savedAck);
                 return;
             }
-            localDropTokenSeen[key] = msg.PlayerInventoryRevision;
+            if (msg.PlayerInventoryRevision <= GetLastAcceptedPlayerRev(pid)) return;
             runtime.SyncHealth.IncDropCommitRecv();
             runtime.log?.LogInfo($"[DROP-COMMIT-RECV] peer={pid} token=0x{msg.LocalDropToken:X8} type={msg.ItemType} x{msg.Amount} rev={msg.PlayerInventoryRevision}");
             var ent = runtime.RuntimeEntities;
@@ -515,7 +513,9 @@ public sealed partial class DarkwoodAdapterRuntime
                 }
             }
             var ack = new DropCommitAckMessage(msg.LocalDropToken, rid.Value, rid.IsPersistent);
-            runtime.Queue(peer.PeerId, ProtocolMessageType.DropCommitAck, ReplicationProtocolCodec.Encode(ack));
+            if (localDropTokenSeen.Count >= 1024) localDropTokenSeen.Remove(localDropTokenSeen.Keys.First());
+            localDropTokenSeen[key] = ReplicationProtocolCodec.Encode(ack);
+            runtime.Queue(peer.PeerId, ProtocolMessageType.DropCommitAck, localDropTokenSeen[key]);
             runtime.log?.LogInfo($"[DROP-SPAWN] peer={pid} token=0x{msg.LocalDropToken:X8} runtime=0x{rid.Value:X8} → Spawn + DropCommitAck。");
         }
     }
@@ -616,8 +616,8 @@ public sealed partial class DarkwoodAdapterRuntime
                         runtime.SeedClientContainerRevision(cid, c.CanonicalRevision);
                     }
                     // 玩家背包权威快照：写 PlayerInventoryState（不是 InventoryState）让 ApplyPlayerInventory 走 revision 门控
-                    var piState = new PlayerInventoryStatePayload(tr.Backpack, tr.Hotbar, tr.PlayerInventoryRevision, tr.PlayerId);
-                    ApplyPlayerInventory(piState);
+                    if (tr.PlayerId == runtime.LocalPeerId && (tr.Backpack.Length > 0 || tr.Hotbar.Length > 0))
+                        ApplyPlayerInventory(new PlayerInventoryStatePayload(tr.Backpack, tr.Hotbar, tr.PlayerInventoryRevision, tr.PlayerId));
                     runtime.SyncHealth.IncContainerTxReconcile();
                 }
             }
@@ -737,6 +737,7 @@ public sealed partial class DarkwoodAdapterRuntime
                         runtime.missingEntities.Add(new EntityId(inventory.Value, inventory.Persistent));
                         runtime.log?.LogWarning($"忽略缺失实体的容器状态：ID={inventory.Value:X16}，名称={inventory.Name}（主机运行时生成物，等待 Spawn 生命周期补发）。");
                     }
+                    else runtime.SeedClientContainerRevision(id, runtime.replication.GetContainerRevision(id));
                     }
                     catch (Exception error) { runtime.log?.LogError($"客户端 InventoryState 处理异常（已隔离，P0-3）：{error}"); }
                     break;
@@ -817,7 +818,11 @@ public sealed partial class DarkwoodAdapterRuntime
             else if (envelope.MessageType == ProtocolMessageType.PlayerHealth)
                 runtime.Combat.ApplyIncomingPlayerHealth(ReplicationProtocolCodec.DecodePlayerHealth(envelope.Payload));
             else
-                ApplyPlayerInventory(ReplicationProtocolCodec.DecodePlayerInventoryState(envelope.Payload));
+            {
+                var state = ReplicationProtocolCodec.DecodePlayerInventoryState(envelope.Payload);
+                if (state.PlayerId == 0 || state.PlayerId == runtime.LocalPeerId) ApplyPlayerInventory(state);
+                else runtime.Players.RebuildInventoryFromSnapshot(state.PlayerId, state.Backpack, state.Hotbar, state.Revision);
+            }
         }
     }
 

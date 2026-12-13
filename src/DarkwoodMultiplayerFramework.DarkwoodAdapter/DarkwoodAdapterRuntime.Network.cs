@@ -76,6 +76,7 @@ public sealed partial class DarkwoodAdapterRuntime
     private void OnPeerRejected(int connectionId, string error) => log?.LogWarning($"已拒绝玩家连接 {connectionId}：{error}");
     private void OnPeerDisconnected(int connectionId)
     {
+        commitHandlers?.ReleasePeer(connectionId);
         Players.PersistGuestProfile(connectionId);
         Combat.OnPeerDisconnected(connectionId); // 血量/倒地/攻击/营救清理归战斗服务
         outgoing.Remove(connectionId);readyPeers.Remove(connectionId);ReleaseJoin(connectionId);RuntimeEntities.ReleasePeer(connectionId);SaveState.OnPeerDisconnected(connectionId);Players.OnPeerDisconnected(connectionId); // 远端状态清理归玩家服务
@@ -85,6 +86,11 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         try
         {
+            if (!HostMessagePolicy.Accepts(envelope.MessageType, readyPeers.Contains(peer), Players.IsInventoryBootstrapReady(peer)))
+            {
+                log?.LogWarning($"[AUTHORITY] ignored {envelope.MessageType} peer={peer}");
+                return;
+            }
             if(!DispatchToRouter(new PeerContext(peer,false),envelope))
                 log?.LogWarning($"主机收到未注册的消息类型 {envelope.MessageType}（玩家 {peer}），已忽略。");
         }
