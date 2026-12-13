@@ -78,7 +78,7 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         Players.PersistGuestProfile(connectionId);
         Combat.OnPeerDisconnected(connectionId); // 血量/倒地/攻击/营救清理归战斗服务
-        outgoing.Remove(connectionId);readyPeers.Remove(connectionId);ReleaseJoin(connectionId);SaveState.OnPeerDisconnected(connectionId);Players.OnPeerDisconnected(connectionId); // 远端状态清理归玩家服务
+        outgoing.Remove(connectionId);readyPeers.Remove(connectionId);ReleaseJoin(connectionId);RuntimeEntities.ReleasePeer(connectionId);SaveState.OnPeerDisconnected(connectionId);Players.OnPeerDisconnected(connectionId); // 远端状态清理归玩家服务
     }
 
     private void OnHostMessage(int peer,ProtocolEnvelope envelope)
@@ -371,7 +371,10 @@ public sealed partial class DarkwoodAdapterRuntime
             var entities = replication.Snapshot(updateBaseline);
             var inventories = replication.CaptureInventorySnapshot(updateBaseline);
             var revision = JoinCommitSnapshot(peer);
-            var state = DarkwoodWorldSnapshotCodec.Encode(CurrentScene, RegistryDigest, serverTick, entities, inventories);
+            var spawns = RuntimeEntities.CaptureSnapshotSpawns(entities);
+            var state = DarkwoodWorldSnapshotCodec.Encode(CurrentScene, RegistryDigest, serverTick, entities, inventories, spawns);
+            RuntimeEntities.MarkSnapshotRecipients(peer, spawns);
+            log?.LogInfo($"[RUNTIME-BASE] peer={peer} count={spawns.Length}");
             SaveState.SetSentSnapshot(peer, id);
             var snapshotChunks = ChunkTransferAssembler.Split(state, 64 * 1024);
             var manifest = new WorldSnapshotManifest(id, state.LongLength, snapshotChunks.Length, ChunkTransferAssembler.Hash(state),
@@ -460,6 +463,10 @@ public sealed partial class DarkwoodAdapterRuntime
         var bytes=SaveState.FinishSnapshotReceive();
         var manifest=SaveState.PendingSnapshotManifest;
         var snapshot=DarkwoodWorldSnapshotCodec.Decode(bytes);if(snapshot.Scene!=CurrentScene||snapshot.Scene!=manifest.Scene)throw new InvalidDataException("世界快照场景不一致。");if(snapshot.RegistryDigest!=manifest.RegistryDigest)throw new InvalidDataException($"快照摘要不一致：payload={snapshot.RegistryDigest}，manifest={manifest.RegistryDigest}。");if(snapshot.ServerTick!=manifest.ServerTick)throw new InvalidDataException("世界快照 tick 不一致。");
+        foreach (var spawn in snapshot.RuntimeSpawns)
+            if (!RuntimeEntities.TryApplySnapshotSpawn(spawn))
+                throw new InvalidDataException($"Failed to bind runtime baseline {spawn.RuntimeEntityId}");
+        log?.LogInfo($"[RUNTIME-BASE] applied={snapshot.RuntimeSpawns.Length}");
         var stats = replication.ApplySnapshot(snapshot.Entities);
         // Ready gate 1/2：硬 critical（Character）unmatched 一律禁止 Ready
         var gate = EntityBindingGate.Evaluate(stats, EntityKindWire.Character);

@@ -27,6 +27,7 @@ public sealed class RuntimeEventDispatch
     public bool WasSent(ulong eventId, int peer) => _sent.TryGetValue(eventId, out var set) && set.Contains(peer);
 
     /// <summary>事件移除（Despawn）时清除它的派发记录。</summary>
+    public void ClearPeer(int peer) { foreach (var recipients in _sent.Values) recipients.Remove(peer); }
     public void ClearEvent(ulong eventId) => _sent.Remove(eventId);
 
     /// <summary>会话/场景清理。</summary>

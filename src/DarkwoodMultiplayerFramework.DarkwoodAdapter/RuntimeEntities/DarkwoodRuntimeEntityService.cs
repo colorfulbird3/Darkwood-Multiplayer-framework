@@ -22,6 +22,7 @@ public sealed class DarkwoodRuntimeEntityService
     private readonly Dictionary<Character, ulong> hostEnemies = new Dictionary<Character, ulong>();
     private readonly Dictionary<ulong, Character> clientEnemyMirrors = new Dictionary<ulong, Character>();
     private readonly Dictionary<ulong, RuntimeEntitySpawnMessage> pendingEvents = new Dictionary<ulong, RuntimeEntitySpawnMessage>();
+    private readonly Dictionary<ulong, RuntimeEntitySpawnMessage> spawnOrigins = new();
     private readonly RuntimeEventDispatch dispatch = new RuntimeEventDispatch();
     private float nextScan;
     private float lastPoseWarnAt;
@@ -41,7 +42,9 @@ public sealed class DarkwoodRuntimeEntityService
         if (!runtime.Session.IsHost) return default;
         var id = registry.Allocate();
         var message = new RuntimeEntitySpawnMessage(id, kind, prototypeId, runtime.CurrentScene, position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w, initialState ?? Array.Empty<byte>(), runtime.serverTick);
-        registry.Register(new RuntimeEntityRecord(id, kind, prototypeId, runtime.CurrentScene, runtime.serverTick));
+        if (!registry.Register(new RuntimeEntityRecord(id, kind, prototypeId, runtime.CurrentScene, runtime.serverTick)))
+            throw new InvalidOperationException("Duplicate runtime allocation");
+        spawnOrigins.Add(id, message);
         if (runtime.HasCatchingUpPeers)
         {
             runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.Spawn, ReplicationProtocolCodec.Encode(message));
@@ -71,6 +74,7 @@ public sealed class DarkwoodRuntimeEntityService
     public bool BroadcastDespawn(ulong runtimeEntityId, RuntimeEntityDespawnReason reason)
     {
         if (!runtime.Session.IsHost || !registry.Remove(runtimeEntityId)) return false;
+        spawnOrigins.Remove(runtimeEntityId);
         var payload = ReplicationProtocolCodec.Encode(new RuntimeEntityDespawnMessage(runtimeEntityId, runtime.serverTick, reason));
         runtime.JoinRecordOrdered(JoinCatchUpBuffer.EntryKind.Despawn, payload);
         foreach (var readyPeer in runtime.readyPeers.ToArray())
@@ -262,6 +266,9 @@ public sealed class DarkwoodRuntimeEntityService
     public void OnSceneChanged()
     {
         pendingEvents.Clear();
+        spawnOrigins.Clear();
+        clientInventoryMirrors.Clear();
+        clientEnemyMirrors.Clear();
         hostInventories.Clear();
         hostEnemies.Clear();
         dispatch.Clear();
@@ -273,6 +280,68 @@ public sealed class DarkwoodRuntimeEntityService
 
     // ---------- 客户端侧 ----------
 
+    internal void ReleasePeer(int peer) => dispatch.ClearPeer(peer);
+
+    internal RuntimeEntitySpawnMessage[] CaptureSnapshotSpawns(EntityStateWire[] states)
+    {
+        var spawns = new List<RuntimeEntitySpawnMessage>();
+        foreach (var state in states.Where(s => !s.Persistent).OrderBy(s => s.Value))
+        {
+            if (!registry.TryGet(state.Value, out var record) || !spawnOrigins.TryGetValue(state.Value, out var original)
+                || record.Scene != runtime.CurrentScene || !runtime.replication.TryGetComponent(new EntityId(state.Value, false), out var target)
+                || target == null) throw new InvalidOperationException("Missing live runtime origin");
+            var initial = original.InitialState;
+            if (target is Inventory inventory)
+                initial = ReplicationProtocolCodec.Encode(runtime.replication.CaptureInventoryState(inventory, state.Value));
+            spawns.Add(new RuntimeEntitySpawnMessage(state.Value, record.Kind, original.PrototypeId, record.Scene,
+                state.X, state.Y, state.Z, state.Qx, state.Qy, state.Qz, state.Qw, initial, original.ServerTick));
+        }
+        return spawns.ToArray();
+    }
+
+    internal void MarkSnapshotRecipients(int peer, RuntimeEntitySpawnMessage[] spawns)
+    {
+        foreach (var spawn in spawns) dispatch.TryMark(spawn.RuntimeEntityId, peer);
+    }
+
+    internal bool TryApplySnapshotSpawn(RuntimeEntitySpawnMessage spawn)
+    {
+        if (registry.TryGet(spawn.RuntimeEntityId, out _) || spawn.Scene != runtime.CurrentScene) return false;
+        // A serialized copy can already exist outside the persistent manifest. Only reuse a
+        // unique matching prototype at the exact saved position. Never select a nearest candidate.
+        var position = new Vector3(spawn.X, spawn.Y, spawn.Z);
+        var candidates = runtime.scanner.ScanScene().Where(c => c != null &&
+            !runtime.replication.TryGetId(c, out _) && (c.transform.position - position).sqrMagnitude <= 0.0001f &&
+            ((spawn.Kind == RuntimeEntityKind.Enemy && c is Character && !(c is Player)) ||
+             (spawn.Kind == RuntimeEntityKind.LootContainer && c is Inventory inv && inv.invType == Inventory.InvType.deathDrop) ||
+             (spawn.Kind == RuntimeEntityKind.DroppedItem && c is Inventory drop && drop.invType == Inventory.InvType.itemInv)))
+            .Take(2).ToArray();
+        if (candidates.Length == 0)
+        {
+            HandleSpawn(spawn, true);
+            return runtime.replication.TryGetComponent(new EntityId(spawn.RuntimeEntityId, false), out var mirror) && mirror != null;
+        }
+        if (candidates.Length != 1) return false;
+        var target = candidates[0];
+        if (target.name.Replace("(Clone)", "") != System.IO.Path.GetFileName(spawn.PrototypeId).Replace("(Clone)", "")) return false;
+        if (target is Inventory container)
+        {
+            if (spawn.InitialState.Length == 0) return false;
+            var expected = ReplicationProtocolCodec.DecodeInventoryState(spawn.InitialState);
+            var local = runtime.replication.CaptureInventoryState(container, spawn.RuntimeEntityId);
+            if (!DarkwoodEntityStateAdapter.SlotsEqual(expected.Slots, local.Slots)) return false;
+            clientInventoryMirrors.Add(spawn.RuntimeEntityId, container.transform);
+        }
+        if (target is Character character)
+        {
+            World.CharacterProxyStateStore.Enter(character);
+            clientEnemyMirrors.Add(spawn.RuntimeEntityId, character);
+        }
+        runtime.replication.RegisterRuntimeEntity(new EntityId(spawn.RuntimeEntityId, false), target);
+        return registry.Register(new RuntimeEntityRecord(spawn.RuntimeEntityId, spawn.Kind, spawn.PrototypeId,
+            spawn.Scene, spawn.ServerTick, RuntimeEntityLifecycleState.Spawned, target));
+    }
+
     internal bool TryApplyCatchUpSpawn(RuntimeEntitySpawnMessage spawn)
     {
         if (registry.TryGet(spawn.RuntimeEntityId, out _)) return false;
@@ -282,12 +351,13 @@ public sealed class DarkwoodRuntimeEntityService
     }
 
     /// <summary>客户端处理 Spawn：登记 + 按类型实例化镜像。</summary>
-    public void HandleSpawn(RuntimeEntitySpawnMessage spawn)
+    public void HandleSpawn(RuntimeEntitySpawnMessage spawn, bool snapshot = false)
     {
-        registry.Register(new RuntimeEntityRecord(spawn.RuntimeEntityId, spawn.Kind, spawn.PrototypeId, spawn.Scene, spawn.ServerTick, RuntimeEntityLifecycleState.Spawned));
+        if (spawn.Scene != runtime.CurrentScene || !registry.Register(new RuntimeEntityRecord(spawn.RuntimeEntityId, spawn.Kind,
+            spawn.PrototypeId, spawn.Scene, spawn.ServerTick, RuntimeEntityLifecycleState.Spawned))) return;
         runtime.log?.LogInfo($"客户端已登记运行时实体：ID {spawn.RuntimeEntityId}，类型 {spawn.Kind}，原型 {spawn.PrototypeId}。");
         if (spawn.Kind == RuntimeEntityKind.LootContainer) SpawnLootContainerMirror(spawn);
-        else if (spawn.Kind == RuntimeEntityKind.DroppedItem) SpawnDroppedItemMirror(spawn);
+        else if (spawn.Kind == RuntimeEntityKind.DroppedItem) SpawnDroppedItemMirror(spawn, snapshot);
         else if (spawn.Kind == RuntimeEntityKind.Enemy) SpawnEnemyMirror(spawn);
     }
 
@@ -342,7 +412,8 @@ public sealed class DarkwoodRuntimeEntityService
             var go = global::Core.AddPrefab(spawn.PrototypeId, new Vector3(spawn.X, spawn.Y, spawn.Z), new Quaternion(spawn.Qx, spawn.Qy, spawn.Qz, spawn.Qw), global::Core.ItemContainer);
             if (go == null) { runtime.log?.LogWarning($"客户端无法实例化运行时容器：prefab {spawn.PrototypeId} 不存在或不可用。"); return; }
             var inventory = go.GetComponent<Inventory>();
-            if (inventory != null && spawn.InitialState.Length > 0)
+            if (inventory == null) { UnityEngine.Object.Destroy(go); return; }
+            if (spawn.InitialState.Length > 0)
             {
                 var state = ReplicationProtocolCodec.DecodeInventoryState(spawn.InitialState);
                 var slots = new DarkwoodInventorySlot[state.Slots.Length];
@@ -357,13 +428,13 @@ public sealed class DarkwoodRuntimeEntityService
         catch (Exception error) { runtime.log?.LogWarning($"实例化运行时容器失败（{spawn.PrototypeId}）：{error.Message}"); }
     }
 
-    private void SpawnDroppedItemMirror(RuntimeEntitySpawnMessage spawn)
+    private void SpawnDroppedItemMirror(RuntimeEntitySpawnMessage spawn, bool snapshot)
     {
         try
         {
             // v0.9.0 Trusted Client：drop 发起者本地已用原版 spawnDroppedInvItem 生成了掉落物——
             // 若与本次 Host spawn 匹配（类型/位置），直接复用为 mirror（不重复 Instantiate，杜绝双份/ghost）。
-            var pending = runtime.TakePendingLocalDrop(spawn);
+            var pending = snapshot ? null : runtime.TakePendingLocalDrop(spawn);
             Inventory dropped = null!;
             GameObject go = null!;
             if (pending != null)
@@ -386,7 +457,7 @@ public sealed class DarkwoodRuntimeEntityService
                     catch (Exception) { }
                 }
                 var adopted = false;
-                if (!string.IsNullOrEmpty(authoritativeType))
+                if (!snapshot && !string.IsNullOrEmpty(authoritativeType))
                 {
                     try
                     {
@@ -400,11 +471,11 @@ public sealed class DarkwoodRuntimeEntityService
                             if (runtime.replication.TryGetId(existing, out _)) continue;
                             // r21：跳过客户端自己「等 spawn 复用」的 pending 本地掉落物（它们只该被自己的 DropCommitAck 匹配）
                             if (runtime.IsLocalDropPending(existing)) continue;
+                            if (adopted) throw new InvalidOperationException("Ambiguous drop mirror candidates");
                             dropped = existing; go = existing.gameObject; adopted = true;
-                            break;
                         }
                     }
-                    catch (Exception) { }
+                    catch (InvalidOperationException) { throw; }
                 }
                 if (adopted)
                 {
@@ -530,8 +601,7 @@ public sealed class DarkwoodRuntimeEntityService
             if (go == null) { runtime.log?.LogWarning($"客户端无法实例化运行时敌人：prefab {spawn.PrototypeId} 不存在或不可用。"); return; }
             var character = go.GetComponent<Character>();
             if (character == null) { UnityEngine.Object.Destroy(go); runtime.log?.LogWarning($"运行时敌人实例无 Character 组件：{spawn.PrototypeId}。"); return; }
-            character.enabled = false; // 远端代理：冻结 AI
-            if (character.AIpath != null) character.AIpath.enabled = false;
+            World.CharacterProxyStateStore.Enter(character);
             runtime.replication.RegisterRuntimeEntity(new EntityId(spawn.RuntimeEntityId, false), character);
             clientEnemyMirrors[spawn.RuntimeEntityId] = character;
             runtime.log?.LogInfo($"客户端已实例化运行时敌人代理：ID {spawn.RuntimeEntityId}，prefab {spawn.PrototypeId}，血量 {character.health:F0}/{character.maxHealth:F0}。");

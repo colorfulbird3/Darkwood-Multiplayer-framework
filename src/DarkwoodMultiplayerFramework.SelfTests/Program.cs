@@ -310,9 +310,16 @@ static void SnapshotAppliedRoundtrip()
 }
 static void WorldSnapshotWireRoundtrip()
 {
-    var bytes=WorldSnapshotWireCodec.Encode(new WorldSnapshotWire("forest","DIGEST",42,new[]{new byte[]{1,2}},new[]{new byte[]{3,4,5}}));
+    var bytes=WorldSnapshotWireCodec.Encode(new WorldSnapshotWire("forest","DIGEST",42,new[]{new byte[]{1,2}},new[]{new byte[]{3,4,5}},new[]{new byte[]{6,7,8}}));
     var decoded=WorldSnapshotWireCodec.Decode(bytes);
     Require(decoded.Scene=="forest"&&decoded.RegistryDigest=="DIGEST"&&decoded.ServerTick==42&&decoded.EntityRecords.Length==1&&decoded.EntityRecords[0][1]==2&&decoded.InventoryRecords.Length==1&&decoded.InventoryRecords[0][2]==5);
+    Require(decoded.RuntimeRecords.Length == 1 && decoded.RuntimeRecords[0][2] == 8);
+    var truncated = new byte[bytes.Length-1];
+    Array.Copy(bytes,truncated,truncated.Length);
+    ExpectFailure(() => WorldSnapshotWireCodec.Decode(truncated));
+    bytes[0] = 2;
+    ExpectFailure(() => WorldSnapshotWireCodec.Decode(bytes));
+    ExpectFailure(() => WorldSnapshotWireCodec.Encode(new WorldSnapshotWire("forest","DIGEST",42,null!,null!,new byte[4097][])));
 }
 static void WorldSnapshotWireCorruption()
 {
