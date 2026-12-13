@@ -419,11 +419,14 @@ public sealed partial class DarkwoodAdapterRuntime
         if (inv == null) { pendingLocalDropByToken.Remove(token); pendingLocalDropType.Remove(token); pendingLocalDropAmount.Remove(token); pendingLocalDropPos.Remove(token); return; }
         pendingLocalDropByToken[token] = inv; pendingLocalDropType[token] = type ?? ""; pendingLocalDropAmount[token] = amount; pendingLocalDropPos[token] = pos;
     }
-    public Inventory? TakePendingLocalDropByToken(ulong token, string expectedType)
+    public Inventory? TakePendingLocalDropByToken(ulong token, string? expectedType)
     {
         if (!pendingLocalDropByToken.TryGetValue(token, out var inv) || inv == null || inv.gameObject == null) { DropPendingByToken(token); return null; }
         var s0 = (inv.slots != null && inv.slots.Count > 0) ? inv.slots[0].invItem : null;
-        if (s0 == null || InvItemClass.isNull(s0) || s0.type != expectedType) { DropPendingByToken(token); return null; }
+        if (!pendingLocalDropType.TryGetValue(token, out var recordedType) ||
+            !pendingLocalDropAmount.TryGetValue(token, out var recordedAmount) ||
+            s0 == null || InvItemClass.isNull(s0) || s0.type != recordedType || s0.amount != recordedAmount ||
+            (expectedType != null && expectedType != recordedType)) { DropPendingByToken(token); return null; }
         DropPendingByToken(token);
         return inv;
     }

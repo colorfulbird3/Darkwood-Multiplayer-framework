@@ -82,6 +82,9 @@ public sealed class DarkwoodEntityReplication
             if (state.Kind != DarkwoodEntityStateAdapter.Kind(target)) throw new InvalidDataException($"Wrong snapshot kind {id}");
             TypedWorldState.ValidateBundle(state.Payloads, TypedTargets(id, target).Select(t => t.adapter.SchemaId));
         }
+        foreach (var pair in entities)
+            if (pair.Value != null && Adapters.Resolve(pair.Value) != null && !seen.Contains(pair.Key))
+                throw new InvalidDataException($"Snapshot omitted bound typed entity {pair.Key}");
         // Power propagation can change dependent lamps. Apply generators before their consumers.
         var stats = Apply(states.OrderByDescending(s => s.Payloads.Any(p => p.Schema == WorldStateSchemas.Generator)), true, out _, true);
         if (stats.Applied + stats.Missing != states.Length) throw new InvalidDataException("Incomplete snapshot application");

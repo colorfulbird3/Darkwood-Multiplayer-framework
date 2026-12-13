@@ -517,6 +517,8 @@ public sealed partial class DarkwoodAdapterRuntime
             if (localDropTokenSeen.Count >= 1024) localDropTokenSeen.Remove(localDropTokenSeen.Keys.First());
             localDropTokenSeen[key] = ReplicationProtocolCodec.Encode(ack);
             runtime.Queue(peer.PeerId, ProtocolMessageType.DropCommitAck, localDropTokenSeen[key]);
+            // Reliable ordering lets the owner adopt by token before a fallback spawn.
+            ent!.QueueDropFallback(pid, rid.Value);
             runtime.log?.LogInfo($"[DROP-SPAWN] peer={pid} token=0x{msg.LocalDropToken:X8} runtime=0x{rid.Value:X8} → Spawn + DropCommitAck。");
         }
     }
@@ -571,11 +573,11 @@ public sealed partial class DarkwoodAdapterRuntime
                 if (envelope.MessageType == ProtocolMessageType.DropCommitAck)
                 {
                     var ack = ReplicationProtocolCodec.DecodeDropCommitAck(envelope.Payload);
+                    if (runtime.RuntimeEntities.Registry.TryGet(ack.RuntimeEntityId, out _)) return;
                     var inv = runtime.TakePendingLocalDropByToken(ack.LocalDropToken, null);
                     if (inv == null) { runtime.log?.LogWarning($"[DROP-ACK] token=0x{ack.LocalDropToken:X8} 未找到本地待复用对象（可能已超时清理）。"); return; }
                     var rid = new EntityId(ack.RuntimeEntityId, ack.Persistent);
-                    var item = inv.GetComponentInChildren<Item>(true);
-                    runtime.replication.RegisterBinding(new WorldEntityBinding { Id = rid, Root = inv.gameObject, Primary = inv, Inventory = inv, Item = item, Kind = WorldEntityKind.DroppedItem });
+                    if (!runtime.RuntimeEntities.AdoptLocalDrop(rid, inv)) return;
                     runtime.log?.LogInfo($"[DROP-MIRROR-BIND] token=0x{ack.LocalDropToken:X8} → 复用本地对象为 mirror runtime=0x{ack.RuntimeEntityId:X8}");
                     runtime.SyncHealth.IncDropCommitSent(); // 计数 drop commit 流转
                 }
@@ -860,6 +862,7 @@ public sealed partial class DarkwoodAdapterRuntime
                     if (lifecycle != ConnectionState.ApplyingSnapshot && lifecycle != ConnectionState.Ready)
                         throw new InvalidDataException("Guest profile arrived outside the joining phase.");
                     runtime.Players.ApplyGuestProfile(profile);
+                    runtime.SeedLocalInventoryRevision(runtime.LocalPeerId, profile.Inventory.Revision);
                     // P0-2：应用 Host 权威背包后——清本机残留/stale cursor（含旧存档牵连的 GUI），
                     // 上报真实容量拓扑，然后 ack 告诉 Host"GuestProfile 已应用"（开放 bootstrap 门）。
                     try { DarkwoodAdapterRuntime.ClearHeldItem(); var pl = global::Player.Instance; if (pl != null) pl.refreshRecipes(); } catch (Exception) { }

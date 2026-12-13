@@ -30,6 +30,34 @@ public sealed partial class DarkwoodAdapterRuntime
     private bool? testFlow;
     private int testStep;
     private float testAt;
+    private ulong trialDrop;
+    private void CreateFlowTrialDrop()
+    {
+        // Insert only after serialization so this is a real late-join spawn, never a save record.
+        if (testFlow != true || testStep != 0 || trialDrop != 0 ||
+            Environment.GetEnvironmentVariable("DMF_AUTOTEST_RUNTIME") != "drop") return;
+        var drop = World.CreateDroppedItemFromState("wood", 1, 1f, 0, false,
+            Player.Instance.transform.position + Vector3.right * 3, Quaternion.identity);
+        if (drop == null) throw new InvalidOperationException("AUTOTEST drop creation failed");
+        var data = ReplicationProtocolCodec.Encode(replication.CaptureInventoryState(drop, 0));
+        trialDrop = RuntimeEntities.RegisterAndBroadcastDroppedItem(drop, drop.transform.position, drop.transform.rotation, data);
+        log?.LogInfo($"[AUTOTEST-RUNTIME] origin id={trialDrop}");
+    }
+
+    private void RemoveFlowTrialDrop()
+    {
+        if (trialDrop == 0) return;
+        var id = new EntityId(trialDrop, false);
+        if (replication.TryGetComponent(id, out var drop) && drop != null)
+        {
+            RuntimeEntities.BroadcastDespawn(trialDrop, RuntimeEntityDespawnReason.Collected);
+            replication.UnregisterRuntimeEntity(id);
+            UnityEngine.Object.Destroy(drop.gameObject);
+            log?.LogInfo($"[AUTOTEST-RUNTIME] removed id={trialDrop}");
+        }
+        trialDrop = 0;
+    }
+
     private void TickFlowTrial()
     {
         testFlow ??= Environment.GetEnvironmentVariable("DMF_AUTOTEST") == "host" &&
@@ -43,6 +71,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if (Time.unscaledTime < testAt) return;
         if (testStep == 1 && readyPeers.Count == 1 && !global::Core.Paused)
         {
+            RemoveFlowTrialDrop();
             global::Core.pause();
             testStep = 2;
             testAt = Time.unscaledTime + 4;
@@ -173,6 +202,8 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void ResetWorldFlow()
     {
+        if (trialDrop != 0 && hostSession != null) RemoveFlowTrialDrop();
+        trialDrop = 0;
         if (testStep == 2) { global::Core.unpause(); testStep = 4; }
         ReleaseFlowPause();
         flow.Reset(); flowSequence.Clear(); chapterPeers.Clear();

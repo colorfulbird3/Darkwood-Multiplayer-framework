@@ -95,7 +95,7 @@ public sealed class DarkwoodRuntimeEntityService
 
     /// <summary>P0-E/F：原子注册并广播一个由 Host 主动创建的掉落物——分配 ID → registry → replication binding → 生命周期监视(hostInventories) → recipient bookkeeping → spawn 发送。
     /// 绝不允许出现"客户端已收到 Spawn 而 Host binding/registry 尚未登记"（否则客户端永久保留 mirror、Host 却 ENTITY_NOT_FOUND）。</summary>
-    public ulong RegisterAndBroadcastDroppedItem(Inventory dropped, Vector3 position, Quaternion rotation, byte[]? initialState = null)
+    public ulong RegisterAndBroadcastDroppedItem(Inventory dropped, Vector3 position, Quaternion rotation, byte[]? initialState = null, int originPeer = -1)
     {
         if (!runtime.Session.IsHost || dropped == null) return 0;
         var message = BuildSpawn(RuntimeEntityKind.DroppedItem, "Items/DroppedItem", position, rotation, initialState);
@@ -108,7 +108,7 @@ public sealed class DarkwoodRuntimeEntityService
         foreach (var readyPeer in runtime.readyPeers.ToArray())
         {
             dispatch.TryMark(id, readyPeer);
-            SendSpawnTo(readyPeer, message);
+            if (readyPeer != originPeer) SendSpawnTo(readyPeer, message);
             runtime.log?.LogInfo($"[RUNTIME] spawn id={id} peer={readyPeer} kind=DroppedItem proto=Items/DroppedItem");
         }
         runtime.log?.LogInfo($"[RUNTIME] RegisterAndBroadcastDroppedItem 完成：ID {id}，registry+binding+生命周期监视+广播 一步到位。");
@@ -279,6 +279,25 @@ public sealed class DarkwoodRuntimeEntityService
     public void Reset() => OnSceneChanged();
 
     // ---------- 客户端侧 ----------
+
+    internal void QueueDropFallback(int peer, ulong id)
+    {
+        if (spawnOrigins.TryGetValue(id, out var spawn)) SendSpawnTo(peer, spawn);
+    }
+
+    internal bool AdoptLocalDrop(EntityId id, Inventory inventory)
+    {
+        if (id.IsPersistent || id.Value == 0 || inventory == null || registry.TryGet(id.Value, out _)) return false;
+        if (!registry.Register(new RuntimeEntityRecord(id.Value, RuntimeEntityKind.DroppedItem, "Items/DroppedItem",
+            runtime.CurrentScene, runtime.serverTick, RuntimeEntityLifecycleState.Spawned, inventory))) return false;
+        clientInventoryMirrors[id.Value] = inventory.transform;
+        runtime.replication.RegisterBinding(new WorldEntityBinding
+        {
+            Id = id, Root = inventory.gameObject, Primary = inventory, Inventory = inventory,
+            Item = inventory.GetComponentInChildren<Item>(true), Kind = WorldEntityKind.DroppedItem
+        });
+        return true;
+    }
 
     internal void ReleasePeer(int peer) => dispatch.ClearPeer(peer);
 
@@ -627,7 +646,7 @@ public sealed class DarkwoodRuntimeEntityService
         }
         // initial state 仍走原版采集（用真实原版数据，不是 Commit 字段——Host 自己有了真实 GameObject）
         var initialBytes = ReplicationProtocolCodec.Encode(DarkwoodEntityStateAdapter.CaptureInventory(default, dropped, runtime.replication.AllocateRevision()));
-        var rid = RegisterAndBroadcastDroppedItem(dropped, pos, rot, initialBytes);
+        var rid = RegisterAndBroadcastDroppedItem(dropped, pos, rot, initialBytes, sourcePeer);
         if (rid == 0)
         {
             runtime.log?.LogWarning($"[DROP-COMMIT] Host 注册 RuntimeEntity 失败：{msg.ItemType}");

@@ -76,6 +76,10 @@ for root, dirs, files in os.walk(os.path.join(REPO_ROOT, "src")):
         if not f.endswith(".cs"):
             continue
         p = os.path.join(root, f)
+        # Do not hash our own output (contains UTC, commit and the prior fingerprint).
+        # A multi-target Release build must produce the same identity for every target.
+        if os.path.normcase(os.path.abspath(p)) == os.path.normcase(OUT_PATH):
+            continue
         rel = os.path.relpath(p, REPO_ROOT).replace("\\", "/")
         h = hashlib.sha256(open(p, "rb").read()).hexdigest()
         file_hashes.append((rel, h))

@@ -88,7 +88,8 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         try
         {
-            if (!HostMessagePolicy.Accepts(envelope.MessageType, readyPeers.Contains(peer), Players.IsInventoryBootstrapReady(peer)))
+            if (!(TestAgent != null && envelope.MessageType == ProtocolMessageType.TestControl) &&
+                !HostMessagePolicy.Accepts(envelope.MessageType, readyPeers.Contains(peer), Players.IsInventoryBootstrapReady(peer)))
             {
                 log?.LogWarning($"[AUTHORITY] ignored {envelope.MessageType} peer={peer}");
                 return;
@@ -143,6 +144,7 @@ public sealed partial class DarkwoodAdapterRuntime
         var bundle=DarkwoodSaveBundle.BuildForClient(manager.baseSaveDirectory,profile.id);var id=Guid.NewGuid();SaveState.SetSentSave(peer,id);
         forceChapterSave = false;
         saveWindows[peer] = new SaveJoinWindow(id, worldEpoch, Time.unscaledTime);
+        CreateFlowTrialDrop();
         var chunks=ChunkTransferAssembler.Split(bundle,128*1024);Queue(peer,ProtocolMessageType.SaveTransferManifest,ReplicationProtocolCodec.Encode(new SaveTransferManifest(id,profile.id,bundle.LongLength,chunks.Length,ChunkTransferAssembler.Hash(bundle),$"Day {profile.day}, chapter {profile.chapter}")));for(var i=0;i<chunks.Length;i++)Queue(peer,ProtocolMessageType.SaveTransferChunk,ReplicationProtocolCodec.Encode(new SaveTransferChunk(id,i,chunks.Length,chunks[i],ChunkTransferAssembler.Hash(chunks[i]))),"存档",i,chunks.Length);log?.LogInfo($"已为玩家 {peer} 准备实时存档：传输 {id}，{bundle.Length} 字节，{chunks.Length} 个数据块。");
     }
 

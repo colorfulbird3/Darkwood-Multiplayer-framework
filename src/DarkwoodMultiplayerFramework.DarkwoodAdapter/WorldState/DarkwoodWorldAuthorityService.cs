@@ -217,14 +217,16 @@ public sealed class DarkwoodWorldAuthorityService
     internal Inventory CreateDroppedItemFromState(string itemType, int amount, float durability, int quality, bool recipe, Vector3 position, Quaternion rotation)
     {
         if (string.IsNullOrEmpty(itemType) || amount <= 0) return null;
+        GameObject? created = null;
         try
         {
             var yaw = rotation.eulerAngles.y;
             var groundPos = global::Core.getYPos(position, PosType.items1);
-            var go = global::Core.AddPrefab("Items/DroppedItem", groundPos, Quaternion.Euler(90f, yaw, 0f), global::Core.ItemContainer);
+            var go = created = global::Core.AddPrefab("Items/DroppedItem", groundPos, Quaternion.Euler(90f, yaw, 0f), global::Core.ItemContainer);
             if (go == null) return null;
             var dropped = go.GetComponent<Inventory>();
-            if (dropped == null || dropped.slots == null || dropped.slots.Count == 0) { UnityEngine.Object.Destroy(go); return null; }
+            if (dropped == null || dropped.slots == null) { UnityEngine.Object.Destroy(go); return null; }
+            if (dropped.slots.Count == 0) dropped.addSlot();
             var slot = dropped.slots[0];
             slot.inventory = dropped;
             slot.createItem(itemType, amount, durability, (InvItem.ModifierQuality)quality, recipe);
@@ -235,6 +237,7 @@ public sealed class DarkwoodWorldAuthorityService
         }
         catch (Exception error)
         {
+            if (created != null) UnityEngine.Object.Destroy(created);
             runtime.LogWarning($"创建掉落物失败（DropCommit {itemType}）：{error.Message}");
             return null;
         }
