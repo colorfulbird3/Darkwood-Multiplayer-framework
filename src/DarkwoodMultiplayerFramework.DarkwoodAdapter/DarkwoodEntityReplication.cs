@@ -277,6 +277,15 @@ public sealed class DarkwoodEntityReplication
     public void ResetDeltaDiagnostics(){DeltaReceived=0;DeltaApplied=0;DeltaMissing=0;}
     private readonly Dictionary<EntityId,EntityBindingEntryWire> descriptorByEntity=new Dictionary<EntityId,EntityBindingEntryWire>();
     public void Interpolate(float factor){foreach(var pair in targets){if(!entities.TryGetValue(pair.Key,out var c)||!(c is Character))continue;var s=pair.Value;c.transform.position=Vector3.Lerp(c.transform.position,new Vector3(s.X,s.Y,s.Z),Mathf.Clamp01(factor));c.transform.rotation=Quaternion.Slerp(c.transform.rotation,new Quaternion(s.Qx,s.Qy,s.Qz,s.Qw),Mathf.Clamp01(factor));}}
+    internal int DiscardSimulationOnQuit()
+    {
+        // Unity may have disposed AstarPath already. Re-enabling AIPath here starts
+        // new searches from OnEnable while the scene is being torn down.
+        frozen.Clear();
+        deadCharacters.Clear();
+        return World.CharacterProxyStateStore.DiscardOnApplicationQuit();
+    }
+
     public void RestoreSimulation(){/* P0 阶段 2：统一由代理状态仓库恢复（按原始 Enabled/Rigidbody 状态、幂等），frozen 仅清空集合 */World.CharacterProxyStateStore.RestoreAll();frozen.Clear();foreach(var c in deadCharacters)if(c!=null)c.enabled=true;deadCharacters.Clear();}
     public EntityStateWire[] Snapshot(bool updateBaseline = true) => CaptureAll(updateBaseline);
 

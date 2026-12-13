@@ -128,6 +128,13 @@ public static class CharacterProxyStateStore
         DarkwoodAdapterRuntime.LogMessage($"[PROXY] 已恢复全部代理对象（{snapshots.Count} 个）。");
     }
 
+    internal static int DiscardOnApplicationQuit()
+    {
+        var count = Snapshots.Count;
+        Snapshots.Clear();
+        return count;
+    }
+
     /// <summary>清理已销毁对象对应的记录（不恢复、只释放引用）。</summary>
     public static void PruneDestroyed()
     {
