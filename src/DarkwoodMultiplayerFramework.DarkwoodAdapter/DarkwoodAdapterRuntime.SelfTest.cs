@@ -125,6 +125,7 @@ public sealed partial class DarkwoodAdapterRuntime
                 return TransportChannel.Bulk;
             case ProtocolMessageType.ClientHello:
             case ProtocolMessageType.HandshakeReject:
+            case ProtocolMessageType.WorldFlow:
             case ProtocolMessageType.SceneChange:
             case ProtocolMessageType.Error:
                 return TransportChannel.Control;

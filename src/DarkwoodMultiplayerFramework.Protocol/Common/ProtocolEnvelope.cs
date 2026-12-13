@@ -63,6 +63,7 @@ public enum ProtocolMessageType : ushort
     SnapshotCatchUpBatch = 86,   // Host → Client：一次追赶批次（有序事件 + 合并状态）
     SnapshotCatchUpApplied = 87, // Client → Host：追赶完成，携带最终水位
     SnapshotResyncRequest = 88,  // Client → Host：revision 缺口/批次丢失/epoch 不符 → 请求重新快照
+    WorldFlow = 89,              // Host → Client: world pause and ordered dream transitions
     TestControl = 200,               // v0.9.2 TestHarness：仅 TestMode 启用，不影响正式协议兼容
     Error = 255
 }

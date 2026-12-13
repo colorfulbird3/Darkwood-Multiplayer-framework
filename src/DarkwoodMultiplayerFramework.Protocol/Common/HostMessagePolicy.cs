@@ -15,13 +15,13 @@ public static class HostMessagePolicy
             case ProtocolMessageType.SnapshotCatchUpApplied:
             case ProtocolMessageType.SnapshotResyncRequest:
                 return true; // Join state validates the transfer, epoch and any duplicate ACK.
+            case ProtocolMessageType.PlayerInventoryState: // topology only until GuestProfileApplied
             case ProtocolMessageType.GuestProfileApplied:
             case ProtocolMessageType.PlayerPose:
             case ProtocolMessageType.RescueRequest:
             case ProtocolMessageType.ActionRequest:
                 return live;
             case ProtocolMessageType.InventoryState:
-            case ProtocolMessageType.PlayerInventoryState:
             case ProtocolMessageType.ContainerStateReport:
             case ProtocolMessageType.InventoryCommit:
             case ProtocolMessageType.InventoryTransactionCommit:

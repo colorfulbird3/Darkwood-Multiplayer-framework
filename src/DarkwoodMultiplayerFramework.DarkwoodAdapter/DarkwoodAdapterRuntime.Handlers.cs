@@ -137,6 +137,7 @@ public sealed partial class DarkwoodAdapterRuntime
             runtime.Players.PersistGuestProfile(peer.PeerId);
             runtime.readyPeers.Add(peer.PeerId);
             runtime.Queue(peer.PeerId, ProtocolMessageType.Ready, ReplicationProtocolCodec.Encode(new ReadyMessage(runtime.CurrentScene, runtime.RegistryDigest)));
+            runtime.SendInitialFlow(peer.PeerId);
             runtime.SendHostPose(peer.PeerId);
             runtime.log?.LogInfo($"Peer {peer.PeerId} READY after catch-up {snapshotId}, {entityCount} entities.");
         }
@@ -832,7 +833,7 @@ public sealed partial class DarkwoodAdapterRuntime
         public ClientLifecycleHandlers(DarkwoodAdapterRuntime runtime) => this.runtime = runtime;
 
         public bool Handles(ProtocolMessageType type) =>
-            type == ProtocolMessageType.SceneChange || type == ProtocolMessageType.ActionResult ||
+            type == ProtocolMessageType.WorldFlow || type == ProtocolMessageType.SceneChange || type == ProtocolMessageType.ActionResult ||
             type == ProtocolMessageType.ActionRejected || type == ProtocolMessageType.RescueProgress ||
             type == ProtocolMessageType.AllDowned || type == ProtocolMessageType.GuestProfile ||
             type == ProtocolMessageType.Ready || type == ProtocolMessageType.Error ||
@@ -842,13 +843,12 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             switch (envelope.MessageType)
             {
-                case ProtocolMessageType.SceneChange:
-                {
-                    var change = ReplicationProtocolCodec.DecodeSceneChange(envelope.Payload);
-                    runtime.log?.LogInfo($"主机场景已切换到 {change.Scene}，客户端将在 3 秒后自动重连并重新加载新场景存档。");
-                    runtime.autoReconnectAt = Time.unscaledTime + 3f;
+                case ProtocolMessageType.WorldFlow:
+                    runtime.AcceptFlow(WorldFlowCodec.Decode(envelope.Payload));
                     break;
-                }
+                case ProtocolMessageType.SceneChange:
+                    runtime.RequestChapter(ReplicationProtocolCodec.DecodeSceneChange(envelope.Payload).Scene);
+                    break;
                 case ProtocolMessageType.ActionResult: runtime.HandleActionResult(ReplicationProtocolCodec.DecodeActionResult(envelope.Payload)); break;
                 case ProtocolMessageType.ActionRejected: runtime.HandleActionRejected(ReplicationProtocolCodec.DecodeActionRejected(envelope.Payload)); break;
                 case ProtocolMessageType.RescueProgress: runtime.Combat.HandleRescueProgress(ReplicationProtocolCodec.DecodeRescueProgress(envelope.Payload)); break;

@@ -76,6 +76,8 @@ public sealed partial class DarkwoodAdapterRuntime
     private void OnPeerRejected(int connectionId, string error) => log?.LogWarning($"已拒绝玩家连接 {connectionId}：{error}");
     private void OnPeerDisconnected(int connectionId)
     {
+        chapterPeers.Remove(connectionId);
+        flowSequence.Remove(connectionId);
         commitHandlers?.ReleasePeer(connectionId);
         Players.PersistGuestProfile(connectionId);
         Combat.OnPeerDisconnected(connectionId); // 血量/倒地/攻击/营救清理归战斗服务
@@ -101,6 +103,7 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         try
         {
+            if (returnChapter.Length != 0) return;
             if(!DispatchToRouter(new PeerContext(0,true),envelope))
                 log?.LogWarning($"客户端收到未注册的消息类型 {envelope.MessageType}，已忽略。");
         }
@@ -125,24 +128,20 @@ public sealed partial class DarkwoodAdapterRuntime
             if(state?.profiles!=null){global::Core.profiles=state.profiles;profile=state.profiles.FirstOrDefault(p=>p!=null&&p.Active);if(profile!=null){global::Core.currentProfile=profile;manager.updateFilePaths();log?.LogWarning("主机档案未激活，已从档案列表恢复当前档案。");}}
         }
         if(profile==null||!profile.Active)throw new InvalidOperationException("Host has no active save profile.");
+        if (manager.dontSave || !WorldFlowCodec.IsChapter(CurrentScene) ||
+            (profile.chapter >= 2 ? "chapter2" : "chapter1") != CurrentScene)
+            throw new InvalidOperationException("Host chapter/profile not ready to save");
         // 防线②：发送存档前先备份本机玩家原档（联机写档出问题可一键恢复）。
         DarkwoodSaveBackup.BackupActiveProfile(manager.baseSaveDirectory,profile.id,"主机发送存档前");
         // ★存档格式修复（坏档根因）：vanilla 的 SaveManager.Save(bool doJson, …) 第一个参数是 doJson；
         // vanilla 全部保存调用都传 doJson:true（doJson:false 分支写出的是游戏读取器无法解析的旧格式 →
         // 造成 "profs.dat not a valid Base-64 string" 与 "ERROR WHEN LOADING DYNAMIC AND STATIC SAVE!" → 坏档）。
-        // 这里与 vanilla 完全对齐：doJson=true, doSaveProfile=true, force=true, forceSaveStatic=false,
-        // showSavingIndicator=false, closeAndOpenStadiaSave=true, doubleBackupFiles=false。
-        // 真机修复：主菜单开主机时 Player 尚未创建，vanilla Save 内部 new Player.SaveState(player) 会 NRE——
-        // 此时跳过实时写档、直接打包现有存档（并提示玩家最好先进世界再开主机）。
-        if(Player.Instance!=null)
-        {
-            manager.Save(true,true,true,false,false,true,false);manager.saveProfilesFile();
-        }
-        else
-        {
-            log?.LogWarning("[HOST] 主机尚未进入游戏世界（Player 未创建）：跳过实时存档写入，直接发送现有存档文件。建议先进入游戏世界后再开主机。");
-        }
+        // A chapter switch requires a fresh static world in addition to the dynamic save.
+        manager.Save(true, true, true, forceChapterSave, false, true, false);
+        manager.saveProfilesFile();
+        log?.LogInfo($"[CHAPTER] saved scene={CurrentScene} static={forceChapterSave} peer={peer}");
         var bundle=DarkwoodSaveBundle.BuildForClient(manager.baseSaveDirectory,profile.id);var id=Guid.NewGuid();SaveState.SetSentSave(peer,id);
+        forceChapterSave = false;
         saveWindows[peer] = new SaveJoinWindow(id, worldEpoch, Time.unscaledTime);
         var chunks=ChunkTransferAssembler.Split(bundle,128*1024);Queue(peer,ProtocolMessageType.SaveTransferManifest,ReplicationProtocolCodec.Encode(new SaveTransferManifest(id,profile.id,bundle.LongLength,chunks.Length,ChunkTransferAssembler.Hash(bundle),$"Day {profile.day}, chapter {profile.chapter}")));for(var i=0;i<chunks.Length;i++)Queue(peer,ProtocolMessageType.SaveTransferChunk,ReplicationProtocolCodec.Encode(new SaveTransferChunk(id,i,chunks.Length,chunks[i],ChunkTransferAssembler.Hash(chunks[i]))),"存档",i,chunks.Length);log?.LogInfo($"已为玩家 {peer} 准备实时存档：传输 {id}，{bundle.Length} 字节，{chunks.Length} 个数据块。");
     }
@@ -240,7 +239,9 @@ public sealed partial class DarkwoodAdapterRuntime
         SaveState.SetProgress("正在加载存档");SaveState.MarkLoadStarted(Time.unscaledTime);
         // ── 数据装载 + 切场景（无 yield，可 safe try/catch）──
         try{
-        var manager=Singleton<SaveManager>.Instance;if(manager==null)throw new InvalidOperationException("SaveManager 不可用。");var state=manager.loadGameProfiles();if(state?.profiles==null)throw new InvalidDataException("下载的存档档案信息不可用。");var profile=state.profiles.FirstOrDefault(p=>p!=null&&p.id==profileId&&p.Active);if(profile==null)throw new InvalidDataException("下载的存档档案信息不可用。");global::Core.profiles=state.profiles;global::Core.currentProfile=profile;manager.updateFilePaths();if(clientSession.Session.Lifecycle.State==ConnectionState.SaveTransfer)clientSession.Session.Lifecycle.MoveTo(ConnectionState.LoadingSave);
+        var manager=Singleton<SaveManager>.Instance;if(manager==null)throw new InvalidOperationException("SaveManager 不可用。");var state=manager.loadGameProfiles();if(state?.profiles==null)throw new InvalidDataException("下载的存档档案信息不可用。");var profile=state.profiles.FirstOrDefault(p=>p!=null&&p.id==profileId&&p.Active);if(profile==null)throw new InvalidDataException("下载的存档档案信息不可用。");if (expectedChapter.Length != 0 && expectedChapter != (profile.chapter >= 2 ? "chapter2" : "chapter1"))
+            throw new InvalidDataException("Downloaded save belongs to another chapter");
+        global::Core.profiles=state.profiles;global::Core.currentProfile=profile;manager.updateFilePaths();if(clientSession.Session.Lifecycle.State==ConnectionState.SaveTransfer)clientSession.Session.Lifecycle.MoveTo(ConnectionState.LoadingSave);
         // FIX-006：不在此处挂 onFinishedLoading——SaveManager 是场景内单例（非 DontDestroyOnLoad），
         // 此处挂到的是主菜单场景的实例，LoadScene 后随场景销毁；Load() 跑在 chapter1 场景的
         // 新实例上，回调永远不触发（实测：加载卡 92%、timeScale 无人恢复、界面永不隐藏）。

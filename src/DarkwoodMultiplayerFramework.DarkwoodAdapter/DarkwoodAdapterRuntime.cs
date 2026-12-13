@@ -167,8 +167,6 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     private float nextInventoryDelta;
 
     private float nextRuntimeScan;
-    /// <summary>场景切换自动重连时刻（>0 表示待重连）。</summary>
-    private float autoReconnectAt;
 
     private float nextPose;
     private uint poseSequence;
@@ -321,7 +319,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     public void StopNetwork()
     {
         clientWorldFreshForSession=false;
-        autoReconnectAt = 0;
+        ResetWorldFlow();
         if (hostRegistryStabilizer != null) { StopCoroutine(hostRegistryStabilizer); hostRegistryStabilizer = null; }
         pendingSavePeers.Clear();
         if (hostSession != null) foreach (var peer in readyPeers.ToArray()) Players.PersistGuestProfile(peer);
@@ -389,6 +387,17 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         PollHotkeys();
         try { hostSession?.Tick(); clientSession?.Tick(); }
         catch (Exception error) { FailClient("TRANSPORT_TICK_FAILED",error); }
+        try
+        {
+            if (TickChapterChange()) return;
+            TickWorldFlow();
+        }
+        catch (Exception error)
+        {
+            if (IsHost) log?.LogError("[FLOW] " + error.Message);
+            else FailClient("WORLD_FLOW_FAILED", error);
+            return;
+        }
         PumpOutgoing();
         Players.RemotePlayers.Tick();
         TickPendingLocalDrop(); // v0.9.0 Trusted Client Drop：临时本地对象超时清理
@@ -623,7 +632,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             nextProfileAutosave=Time.unscaledTime+ProfileAutosaveSeconds;
             try{foreach(var peer in readyPeers.ToArray())Players.PersistGuestProfile(peer);}catch(Exception error){log?.LogError($"TickHost.ProfileAutosave 子系统异常（已隔离）：{error}");}
         }
-        if(hostSession!=null)
+        if(hostSession!=null && hostRegistryStable && !registryDirty)
         {
             try{Combat.TickHost();}catch(Exception error){log?.LogError($"TickHost.Combat 子系统异常（已隔离）：{error}");}
             try{RuntimeEntities.TickHost();}catch(Exception error){log?.LogError($"TickHost.RuntimeEntities 子系统异常（已隔离）：{error}");}
@@ -657,7 +666,6 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         if(clientSession!=null&&clientSession.Session.Lifecycle.State==ConnectionState.LoadingSave&&SaveState.LoadStartedAt>0f&&Time.unscaledTime-SaveState.LoadStartedAt>900f)FailClient("SAVE_LOAD_TIMEOUT",new TimeoutException("存档加载超时（900 秒未完成）。主机存档过大或客户端过慢时请观察加载进度是否持续前进。"));
         TickClientSaveLoadAssist(); // LOAD-FIX：客户端加载主机存档兜底（registerMe WorldGenerator + 兜底触发 SaveManager.Load）
         if(clientSession!=null&&clientSession.Session.Lifecycle.State==ConnectionState.LoadingSave){var loadSeconds=Time.unscaledTime-SaveState.LoadStartedAt;if(loadSeconds>180f){FailClient("LOAD_TIMEOUT",new TimeoutException("存档加载超过 180 秒无完成，判定超时。"));return;}var worldGen=Singleton<WorldGenerator>.Instance;if(worldGen==null){if(Time.unscaledTime>=nextLoadDiag){nextLoadDiag=Time.unscaledTime+5f;LogMessage($"加载诊断：WorldGenerator 实例为空（场景生成未启动），已等待 {loadSeconds:F0} 秒。");}return;}var percent=(int)worldGen.percentLoaded;SaveState.SetProgress($"正在加载存档…({percent}%)");if(Time.unscaledTime>=nextLoadDiag){nextLoadDiag=Time.unscaledTime+5f;LogMessage($"加载诊断：WorldGenerator.percentLoaded={percent}%（已用 {loadSeconds:F0} 秒）。");}var bucket=percent/10;if(bucket>SaveState.LastLoadBucket){SaveState.MarkLoadBucket(bucket);LogMessage($"存档加载进度 {percent}%（已用 {loadSeconds:F0} 秒）。");}}
-        if(autoReconnectAt>0f&&Time.unscaledTime>=autoReconnectAt){autoReconnectAt=0f;log?.LogInfo("场景切换自动重连：正在重新连接主机……");ConnectClient();}
     }
 
     private void TrySendClientRegistryReady()
@@ -687,7 +695,10 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         if (ReferenceEquals(Instance, this)) Instance = null;
     }
 
-    private void OnSceneLoaded(Scene scene, LoadSceneMode mode) => MarkSceneChanged(scene.name);
+    private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        if (mode == LoadSceneMode.Single || scene == SceneManager.GetActiveScene()) MarkSceneChanged(scene.name);
+    }
 
     private void MarkSceneChanged(string scene)
     {
@@ -703,15 +714,10 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             if (hostRegistryStabilizer != null) StopCoroutine(hostRegistryStabilizer);
             hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry()); // 新场景 → 重新稳定化并提交新代注册表
         }
-        // 场景切换——主机通知所有客户端自动重连（重连走完整握手+新场景存档加载），
-        // 并重置运行时实体状态（新场景是全新的运行时世界；Runtime ID 计数器继续单调递增、绝不复用）。
-        if (hostSession != null && (scene.Equals("chapter1", StringComparison.Ordinal) || scene.Equals("chapter2", StringComparison.Ordinal)))
+        if (hostSession != null)
         {
-            var payload = ReplicationProtocolCodec.Encode(new SceneChangeMessage(scene));
-            var notified = 0;
-            foreach (var readyPeer in readyPeers.ToArray()) { Queue(readyPeer, ProtocolMessageType.SceneChange, payload); notified++; }
-            RuntimeEntities.OnSceneChanged(); // 所有权拆分——场景切换清理由服务自管
-            if (notified > 0) log?.LogInfo($"主机场景已切换：{scene}，已通知 {notified} 个客户端自动重连。");
+            Session.Scene = scene;
+            BeginChapterChange(scene);
         }
         SceneChanged?.Invoke(scene);
     }
