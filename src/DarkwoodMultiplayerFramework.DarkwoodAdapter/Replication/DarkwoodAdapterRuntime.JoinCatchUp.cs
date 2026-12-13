@@ -23,6 +23,8 @@ public sealed partial class DarkwoodAdapterRuntime
     private int worldEpoch = 1;
     private ClientJoinCatchUp? clientCatchUp;
     private float nextJoinPrune;
+    private readonly Dictionary<int, float> pendingSavePeers = new();
+    private readonly Dictionary<int, SaveJoinWindow> saveWindows = new();
 
     public long CurrentWorldRevision => WorldRevisions.Current;
     public int CurrentWorldEpoch => worldEpoch;
@@ -32,6 +34,8 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void ReleaseJoin(int peer)
     {
+        pendingSavePeers.Remove(peer);
+        saveWindows.Remove(peer);
         joinStates.Remove(peer);
         JoinCatchUp.Release(peer);
     }
@@ -46,14 +50,29 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void PruneJoins()
     {
-        if (!HasCatchingUpPeers || Time.unscaledTime < nextJoinPrune) return;
+        if (Time.unscaledTime < nextJoinPrune) return;
         nextJoinPrune = Time.unscaledTime + 1f;
+        foreach (var pair in saveWindows.ToArray())
+            if (pair.Value.Expired(Time.unscaledTime)) AbortJoin(pair.Key, "save window expired");
+        foreach (var pair in pendingSavePeers.ToArray())
+        {
+            if (Time.unscaledTime - pair.Value >= JoinCatchUpBuffer.DefaultTimeoutSeconds)
+                AbortJoin(pair.Key, "world load timeout");
+            else if (hostRegistryStable && !registryDirty && HostWorldLoaded)
+            {
+                pendingSavePeers.Remove(pair.Key);
+                try { PrepareSave(pair.Key); }
+                catch (Exception error) { AbortJoin(pair.Key, error.Message); }
+            }
+        }
         foreach (var peer in JoinCatchUp.Prune(Time.unscaledTime))
             if (JoinCatchUp.TryGet(peer, out var context)) AbortJoin(peer, context.ResnapshotReason);
     }
 
     private void ClearJoins(bool notify)
     {
+        foreach (var peer in saveWindows.Keys.ToArray())
+            if (notify) AbortJoin(peer, "world changed after save"); else ReleaseJoin(peer);
         foreach (var state in joinStates.Values.ToArray())
         {
             if (notify && state.Phase != JoinPhase.Live) AbortJoin(state.PeerId, "world epoch changed");
@@ -85,16 +104,27 @@ public sealed partial class DarkwoodAdapterRuntime
         var context = JoinCatchUp.BeginJoin(peer, start.SnapshotId, start.SessionId, start.WorldEpoch, start.RegistryGeneration,
             start.BaseServerTick, revision, start.CreatedAt);
         joinStates[peer] = new HostJoinCatchUp(JoinCatchUp, context);
+        if (!saveWindows.TryGetValue(peer, out var window)) throw new InvalidDataException("Missing save window");
+        var replayed = window.Replay(worldEpoch, Time.unscaledTime, (kind, payload) =>
+        {
+            var next = WorldRevisions.Next(worldEpoch);
+            if (!JoinCatchUp.RecordOrdered(peer, kind, next, next, payload, Time.unscaledTime))
+                throw new InvalidDataException("Story overflow transferring save window");
+        });
+        saveWindows.Remove(peer);
+        log?.LogInfo($"[SAVE-JOIN] peer={peer} replayed={replayed} epoch={worldEpoch}");
         log?.LogInfo($"[WATERMARK] peer={peer} snapshot={start.SnapshotId} snapshotRev={revision} currentRev={WorldRevisions.Current} phase=Snapshotting");
         return revision;
     }
 
     internal void JoinRecordOrdered(JoinCatchUpBuffer.EntryKind kind, byte[] payload)
     {
+        var isEvent = SaveJoinWindow.IsStory(kind);
+        if (isEvent)
+            foreach (var pair in saveWindows.ToArray())
+                if (!pair.Value.Append(kind, payload, Time.unscaledTime)) AbortJoin(pair.Key, "save window overflow");
         if (!HasCatchingUpPeers) return;
         var revision = WorldRevisions.Next(worldEpoch);
-        var isEvent = kind == JoinCatchUpBuffer.EntryKind.WorldEvent || kind == JoinCatchUpBuffer.EntryKind.Flag
-            || kind == JoinCatchUpBuffer.EntryKind.FlagInt;
         foreach (var state in joinStates.Values)
         {
             if (state.Phase != JoinPhase.Snapshotting && state.Phase != JoinPhase.CatchingUp) continue;

@@ -103,6 +103,13 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void PrepareSave(int peer)
     {
+        if (readyPeers.Contains(peer) || saveWindows.ContainsKey(peer) || joinStates.ContainsKey(peer)) return;
+        if (!hostRegistryStable || registryDirty || !HostWorldLoaded)
+        {
+            if (!pendingSavePeers.ContainsKey(peer)) pendingSavePeers.Add(peer, Time.unscaledTime);
+            log?.LogInfo($"[WORLD-GATE] peer={peer} waiting for loaded world and stable registry");
+            return;
+        }
         var manager=Singleton<SaveManager>.Instance;if(manager==null)throw new InvalidOperationException("SaveManager is unavailable.");
         var profile=global::Core.currentProfile;
         if(profile==null||!profile.Active)
@@ -129,7 +136,9 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             log?.LogWarning("[HOST] 主机尚未进入游戏世界（Player 未创建）：跳过实时存档写入，直接发送现有存档文件。建议先进入游戏世界后再开主机。");
         }
-        var bundle=DarkwoodSaveBundle.BuildForClient(manager.baseSaveDirectory,profile.id);var id=Guid.NewGuid();SaveState.SetSentSave(peer,id);var chunks=ChunkTransferAssembler.Split(bundle,128*1024);Queue(peer,ProtocolMessageType.SaveTransferManifest,ReplicationProtocolCodec.Encode(new SaveTransferManifest(id,profile.id,bundle.LongLength,chunks.Length,ChunkTransferAssembler.Hash(bundle),$"Day {profile.day}, chapter {profile.chapter}")));for(var i=0;i<chunks.Length;i++)Queue(peer,ProtocolMessageType.SaveTransferChunk,ReplicationProtocolCodec.Encode(new SaveTransferChunk(id,i,chunks.Length,chunks[i],ChunkTransferAssembler.Hash(chunks[i]))),"存档",i,chunks.Length);log?.LogInfo($"已为玩家 {peer} 准备实时存档：传输 {id}，{bundle.Length} 字节，{chunks.Length} 个数据块。");
+        var bundle=DarkwoodSaveBundle.BuildForClient(manager.baseSaveDirectory,profile.id);var id=Guid.NewGuid();SaveState.SetSentSave(peer,id);
+        saveWindows[peer] = new SaveJoinWindow(id, worldEpoch, Time.unscaledTime);
+        var chunks=ChunkTransferAssembler.Split(bundle,128*1024);Queue(peer,ProtocolMessageType.SaveTransferManifest,ReplicationProtocolCodec.Encode(new SaveTransferManifest(id,profile.id,bundle.LongLength,chunks.Length,ChunkTransferAssembler.Hash(bundle),$"Day {profile.day}, chapter {profile.chapter}")));for(var i=0;i<chunks.Length;i++)Queue(peer,ProtocolMessageType.SaveTransferChunk,ReplicationProtocolCodec.Encode(new SaveTransferChunk(id,i,chunks.Length,chunks[i],ChunkTransferAssembler.Hash(chunks[i]))),"存档",i,chunks.Length);log?.LogInfo($"已为玩家 {peer} 准备实时存档：传输 {id}，{bundle.Length} 字节，{chunks.Length} 个数据块。");
     }
 
     private void ReceiveSaveChunk(SaveTransferChunk chunk)
@@ -324,6 +333,8 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void PrepareSnapshot(int peer,ReadyMessage ready)
     {
+        if (joinStates.ContainsKey(peer) || readyPeers.Contains(peer)) return;
+        if (!saveWindows.ContainsKey(peer)) { AbortJoin(peer, "missing save window"); return; }
         var stableGate = EntityBindingGate.SnapshotReady(hostRegistryStable);
         if (stableGate != null)
         {

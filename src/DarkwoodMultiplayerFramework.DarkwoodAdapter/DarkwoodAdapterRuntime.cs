@@ -321,6 +321,9 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     public void StopNetwork()
     {
         clientWorldFreshForSession=false;
+        autoReconnectAt = 0;
+        if (hostRegistryStabilizer != null) { StopCoroutine(hostRegistryStabilizer); hostRegistryStabilizer = null; }
+        pendingSavePeers.Clear();
         if (hostSession != null) foreach (var peer in readyPeers.ToArray()) Players.PersistGuestProfile(peer);
         if (clientSession != null) SaveIsolationCoordinator.EndSession("closed");
         if (clientSession != null) { clientSession.Dispose(); clientSession = null; }
@@ -411,9 +414,12 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
 
     /// <summary>主机权威注册表稳定化：每秒真实扫描 Scene，按 Component type+InstanceID 指纹判定 World Stable（连续 3 次一致），
         /// 然后把最后一次扫描结果一次性提交为权威注册表（registry 与 replication 同源）。</summary>
-        private IEnumerator StabilizeHostRegistry()
-        {
-            yield return new WaitForSecondsRealtime(2f);
+    internal static bool HostWorldLoaded => Player.Instance != null && !global::Core.loadingGame
+        && Singleton<WorldGenerator>.Instance != null && Singleton<WorldGenerator>.Instance.finished;
+
+    private IEnumerator StabilizeHostRegistry()
+    {
+        yield return new WaitForSecondsRealtime(2f);
         if (hostSession == null) yield break;
         var deadline = Time.realtimeSinceStartup + 150f;
         var previousFingerprint = string.Empty;
@@ -422,6 +428,13 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         while (Time.realtimeSinceStartup < deadline)
         {
             if (hostSession == null) yield break;
+            if (!HostWorldLoaded)
+            {
+                stableChecks = 0;
+                previousFingerprint = string.Empty;
+                yield return new WaitForSecondsRealtime(0.5f);
+                continue;
+            }
             lastScanned = scanner.ScanScene().ToArray();
             var fingerprint = ScanFingerprint(lastScanned);
             if (fingerprint == previousFingerprint) { stableChecks++; if (stableChecks >= 3) break; }
@@ -429,13 +442,20 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             yield return new WaitForSecondsRealtime(1f);
         }
         if (hostSession == null) yield break;
-        if (stableChecks < 3)
+        if (stableChecks < 3 || lastScanned.Length == 0 || !HostWorldLoaded)
         {
-            if (lastScanned.Length == 0) { log?.LogWarning("主机注册表稳定化超时（150 秒）且无可用扫描，客户端将无法加入。"); yield break; }
-            log?.LogWarning("主机注册表稳定化超时（150 秒），以最后一次扫描结果提交权威注册表。");
+            log?.LogWarning("[WORLD-GATE] 主机世界未加载完成或扫描不稳定，禁止提交注册表，继续等待。");
+            hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry());
+            yield break;
         }
         CommitAuthoritativeRegistry(lastScanned);
         hostRegistryStable = true;
+        foreach (var peer in pendingSavePeers.Keys.ToArray())
+        {
+            pendingSavePeers.Remove(peer);
+            try { PrepareSave(peer); }
+            catch (Exception error) { AbortJoin(peer, error.Message); }
+        }
         log?.LogInfo($"主机权威注册表已稳定并提交：第 {registryGeneration} 代，{registry.Count} 实体，{authoritativeDescriptors.Length} 描述符，指纹 {previousFingerprint}，场景 {CurrentScene}。");
         // 稳定器就绪前挂起的快照请求现在补发（Manifest → Snapshot → Ready）
         foreach (var request in SaveState.DrainPendingSnapshotRequests())

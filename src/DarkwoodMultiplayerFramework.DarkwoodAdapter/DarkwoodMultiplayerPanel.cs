@@ -67,7 +67,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
                 TryQuickLoad();
                 return;
             }
-            if (autoQuickLoaded && !autoHostStarted && global::Player.Instance != null)
+            if (autoQuickLoaded && !autoHostStarted && DarkwoodAdapterRuntime.HostWorldLoaded)
             {
                 autoTestTimer += Time.unscaledDeltaTime;
                 if (autoTestTimer >= 5f)
