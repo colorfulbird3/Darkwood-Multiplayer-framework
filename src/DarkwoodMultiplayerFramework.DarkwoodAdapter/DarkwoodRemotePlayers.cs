@@ -9,7 +9,7 @@ public sealed class DarkwoodRemotePlayers
 {
     private sealed class Avatar
     {
-        public GameObject Root=null!; public Vector3 Target; public Quaternion Rotation; public tk2dSpriteAnimator? Torso; public tk2dSpriteAnimator? Legs; public uint Sequence; public float LastSeen;
+        public GameObject Root=null!; public Vector3 Target; public Quaternion Rotation; public tk2dSpriteAnimator? Torso; public tk2dSpriteAnimator? Legs; public uint Sequence; public float LastSeen; public byte Flags;
     }
     private readonly Dictionary<int,Avatar> avatars=new Dictionary<int,Avatar>();
     public Action<string>? Logger {get;set;}
@@ -24,8 +24,18 @@ public sealed class DarkwoodRemotePlayers
             try { avatar = Create(pose.PlayerId, player); avatars[pose.PlayerId] = avatar; }
             catch (Exception error) { Logger?.Invoke($"远端模型创建失败：玩家 {pose.PlayerId}：{error.Message}"); return; }
         }
-        if(pose.Sequence<=avatar.Sequence)return;avatar.Sequence=pose.Sequence;avatar.Target=new Vector3(pose.X,pose.Y,pose.Z);avatar.Rotation=new Quaternion(pose.Qx,pose.Qy,pose.Qz,pose.Qw);avatar.LastSeen=Time.unscaledTime;avatar.Root.SetActive(true);if((pose.Flags&PlayerPoseFlags.Downed)==0){ApplyClip(avatar.Torso,pose.TorsoClip,pose.TorsoFrame);ApplyClip(avatar.Legs,pose.LegsClip,(pose.Flags&3)==0?0:pose.LegsFrame);}
+        if(pose.Sequence<=avatar.Sequence)return;avatar.Sequence=pose.Sequence;avatar.Flags=pose.Flags;avatar.Target=new Vector3(pose.X,pose.Y,pose.Z);avatar.Rotation=new Quaternion(pose.Qx,pose.Qy,pose.Qz,pose.Qw);avatar.LastSeen=Time.unscaledTime;avatar.Root.SetActive(true);if((pose.Flags&PlayerPoseFlags.Downed)==0){ApplyClip(avatar.Torso,pose.TorsoClip,pose.TorsoFrame);ApplyClip(avatar.Legs,pose.LegsClip,(pose.Flags&3)==0?0:pose.LegsFrame);}
     }
+    internal bool TryObserve(int peer, out Transform target, out byte flags, out float age)
+    {
+        target = null!; flags = 0; age = float.PositiveInfinity;
+        if (!avatars.TryGetValue(peer, out var a) || a.Root == null || !a.Root.activeInHierarchy) return false;
+        target = a.Root.transform;
+        flags = a.Flags;
+        age = Time.unscaledTime - a.LastSeen;
+        return age <= 1.5f;
+    }
+
     public bool TryGetPosition(int playerId,out Vector3 position)
     {
         if(avatars.TryGetValue(playerId,out var avatar)){position=avatar.Root.transform.position;return true;}

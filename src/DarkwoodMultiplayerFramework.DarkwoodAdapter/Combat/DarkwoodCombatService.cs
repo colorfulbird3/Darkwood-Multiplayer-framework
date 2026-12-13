@@ -111,6 +111,8 @@ public sealed class DarkwoodCombatService
     // ── 周期 ──
     public void TickHost()
     {
+        if (global::Core.Paused || global::Core.loadingGame || Time.timeScale <= 0f) return;
+        ScanGuestPerception();
         ScanMonsterDamage();
         SyncHostHealth();
         TickRescue();
@@ -130,6 +132,54 @@ public sealed class DarkwoodCombatService
     }
 
     // ── 血量心跳 / 怪物伤害 ──
+    private float nextObservation;
+    private static bool HostileToPlayer(Character c)
+    {
+        if (c == null || !c.alive || c.dying || !c.isActiveAndEnabled || c.dummy || c.fakeCharacter ||
+            c.enemyTypes == null || c.aggressiveness == Aggressiveness.neutral) return false;
+        foreach (var faction in c.enemyTypes)
+            if (faction != null && faction.faction == Faction.player && faction.attacks) return true;
+        return false;
+    }
+
+    // Investigate a position only. The render-only avatar is not a vanilla CharBase:
+    // passing its Transform to beAlerted would break native target checks.
+    private void ScanGuestPerception()
+    {
+        if (runtime.ReadyPeers.Count == 0 || Time.time < nextObservation) return;
+        nextObservation = Time.time + .4f;
+        var peers = runtime.ReadyPeers.ToArray();
+        foreach (var entry in runtime.Replication.AllEntities)
+        {
+            if (!(entry.Value is Character c) || !HostileToPlayer(c) || c.target != null || c.superTarget != null ||
+                c.immobile || c.attacking || c.inBearTrap || c.eating || c.AIpath == null || !c.AIpath.enabled ||
+                c.behaviour == Character.Behaviour.escaping || c.behaviour == Character.Behaviour.following) continue;
+            var best = GuestObservation.None;
+            var distance = float.PositiveInfinity;
+            var selected = -1;
+            var position = Vector3.zero;
+            var vision = c.farViewDistance * c.aniSightRangeModifier;
+            var hearing = c.deaf ? 0 : c.nearViewDistance;
+            foreach (var peer in peers)
+            {
+                if (!runtime.Players.RemotePlayers.TryObserve(peer, out var avatar, out var flags, out var age)) continue;
+                var sq = (avatar.position - c.transform.position).sqrMagnitude;
+                var seen = !c.sleeping && sq <= vision * vision && c.isEnemyInSight(avatar.position)
+                    && global::Core.canSee(c.transform, avatar);
+                var observed = GuestPerception.Evaluate(sq, vision, hearing, seen, (flags & PlayerPoseFlags.Running) != 0,
+                    peerDowned.TryGetValue(peer, out var down) && down, age);
+                if (!GuestPerception.Prefer(observed, sq, peer, best, distance, selected)) continue;
+                selected = peer; best = observed; position = avatar.position; distance = sq;
+            }
+            if (best == GuestObservation.Footsteps) c.heardSound(position, hearing, false, 1f);
+            if (best != GuestObservation.Visible || c.aggressiveness != Aggressiveness.attackOnSight) continue;
+            c.lastKnownTargetPosition = position;
+            c.AIpath.setTarget(position);
+            if (distance > MonsterReach * MonsterReach && c.behaviour != Character.Behaviour.running)
+                c.setBehaviour(Character.Behaviour.running);
+        }
+    }
+
     private void ScanMonsterDamage()
     {
         if (!runtime.Session.IsHost || runtime.ReadyPeers.Count == 0 || Time.unscaledTime < nextMonsterDamageScan) return;
@@ -137,13 +187,15 @@ public sealed class DarkwoodCombatService
         foreach (var pair in runtime.Replication.AllEntities)
         {
             var monster = pair.Value as Character;
-            if (monster == null || !monster.alive || !monster.gameObject.activeSelf || monster.aggressiveness == Aggressiveness.neutral) continue;
+            if (monster == null || !HostileToPlayer(monster) || monster.sleeping || monster.inBearTrap) continue;
             var monsterPosition = monster.transform.position;
             foreach (var peer in runtime.ReadyPeers.ToArray())
             {
                 if (peerDowned.TryGetValue(peer, out var downed) && downed) continue;
                 if (!runtime.Players.TryGetRemotePosition(peer, out var guestPosition)) continue;
                 if (SqrDistance(monsterPosition, guestPosition) > MonsterReach * MonsterReach) continue;
+                if (!runtime.Players.RemotePlayers.TryObserve(peer, out var avatar, out _, out _) ||
+                    !global::Core.canSee(monster.transform, avatar)) continue;
                 if (Time.unscaledTime < (nextGuestHitAllowed.TryGetValue(peer, out var allowed) ? allowed : 0f)) continue;
                 nextGuestHitAllowed[peer] = Time.unscaledTime + MonsterHitCooldown;
                 var monsterDamage = monster.sensorTypes != null && monster.sensorTypes.Count > 0 ? Mathf.Max(1, monster.sensorTypes[0].damage) : 5;
@@ -492,6 +544,7 @@ public sealed class DarkwoodCombatService
 
     public void Reset()
     {
+        nextObservation = 0;
         peerHealths.Clear(); peerMaxHealths.Clear(); peerDowned.Clear(); nextGuestHitAllowed.Clear(); nextAttackAllowed.Clear();
         foreach (var anchor in remoteAttackAnchors.Values) if (anchor != null) UnityEngine.Object.Destroy(anchor);
         remoteAttackAnchors.Clear();
