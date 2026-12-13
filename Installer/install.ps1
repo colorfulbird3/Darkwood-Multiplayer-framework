@@ -26,9 +26,7 @@ $GameDir = (Resolve-Path -LiteralPath $GameDir).Path
 if (Get-Process Darkwood -ErrorAction SilentlyContinue) { throw 'Darkwood is running. Close the game completely, then run the installer again.' }
 
 $backupRoot = Join-Path $GameDir ('DarkwoodMP_Backup\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-# 泛化清理：删除 BepInEx/plugins 下所有历史 DMF / Mirror 残留（含子目录、含名单外旧文件，如早期
-# Bootstrap/Inventory/Rendering、单 DLL 版、Mirror 时代等），先备份再删——保证从任意旧版本一键升级不冲突。
-# 只匹配 DarkwoodMultiplayer* / Mirror*，其它模组文件不受影响。
+# Back up matching DLLs, including those in subfolders. Other files belong to the user.
 $legacyPatterns = @('DarkwoodMultiplayer*.dll', 'Mirror*.dll')
 $pluginRoot = Join-Path $GameDir 'BepInEx\plugins'
 foreach ($pattern in $legacyPatterns) {
@@ -43,8 +41,6 @@ foreach ($pattern in $legacyPatterns) {
         Write-Host "removed legacy: $rel"
     }
 }
-# 顺带清理历史遗留的 plugins 下 DMF/Mirror 空目录（若有）
-Get-ChildItem -LiteralPath $pluginRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'DarkwoodMultiplayer*' -or $_.Name -like 'Mirror*' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 
 foreach ($source in Get-ChildItem -LiteralPath $payloadRoot -Recurse -File) {
     $relative = $source.FullName.Substring($payloadRoot.Length).TrimStart('\')
