@@ -31,17 +31,19 @@ public sealed class DarkwoodCombatService
     private readonly Dictionary<int, float> nextAttackAllowed = new Dictionary<int, float>();
     private readonly Dictionary<int, GameObject> remoteAttackAnchors = new Dictionary<int, GameObject>();
     private float localInvulUntil;
+    private Player? protectedPlayer;
+    private bool localDownConfirmed;
 
     // ── 营救 ──
-    private RescueSession? activeRescue;
-    private bool rescueLockedByMe;
+    private RescueHold? activeRescue;
+    private readonly HashSet<int> waitingForUprightPose = new();
+    private bool localHold;
+    private float nextPulse;
+    private float lastProgressAt;
     private float nextRescueBroadcast;
     private RescueProgressMessage lastRescueProgress;
 
     // ── 常量 ──
-    private const float RescueDurationSeconds = 3f;
-    private const float RescueRange = 4f;
-    private const float ReviveHealthFraction = 0.1f;
     private const float MonsterDamageScanInterval = 0.25f;
     private const float MonsterHitCooldown = 0.5f;
     private const float MonsterReach = 1.6f;
@@ -50,17 +52,9 @@ public sealed class DarkwoodCombatService
     private const float MeleeReach = 1.6f;
     private const float MeleeConeDot = 0.3f;
 
-    private sealed class RescueSession
-    {
-        public int TargetId;
-        public int RescuerId;
-        public float StartedAt;
-    }
-
     internal DarkwoodCombatService(IMultiplayerRuntimeHost runtime) => this.runtime = runtime;
 
     public bool HostDownedLocal => hostDownedLocal;
-    public bool IsRescuing(int playerId) => activeRescue != null && activeRescue.RescuerId == playerId;
     public RescueProgressMessage LastRescueProgress => lastRescueProgress;
 
     // 主机侧对外（peer 就绪初始化 / 存档点）
@@ -71,8 +65,32 @@ public sealed class DarkwoodCombatService
         peerDowned[peer] = false;
     }
 
-    public void SetPeerDowned(int peer) { peerDowned[peer] = true; }
-    public void SetPeerMaxHealth(int peer, float maxHealth) => peerMaxHealths[peer] = maxHealth;
+    // A guest can die locally (e.g. poison). Downed is a one-way report. A standing pose
+    // cannot revive a guest, and pre-revive poses may still be in flight after success.
+    internal byte AcceptPeerPose(int peer, float maxHealth, byte flags)
+    {
+        if (maxHealth > 0f && !float.IsInfinity(maxHealth)) peerMaxHealths[peer] = maxHealth;
+        var down = IsDown(peer);
+        if ((flags & PlayerPoseFlags.Downed) == 0) waitingForUprightPose.Remove(peer);
+        else if (!down && !waitingForUprightPose.Contains(peer))
+        {
+            DownGuest(peer);
+            down = true;
+        }
+        return down ? PlayerPoseFlags.Downed : (byte)(flags & ~PlayerPoseFlags.Downed);
+    }
+
+    private bool IsDown(int id) => id == 0 ? hostDownedLocal : peerDowned.TryGetValue(id, out var down) && down;
+
+    private void DownGuest(int peer)
+    {
+        peerDowned[peer] = true;
+        peerHealths[peer] = 0f;
+        BroadcastHealth(peer, 0f, PeerMaxHealth(peer), true);
+        runtime.LogInfo($"[RESCUE] downed peer={peer}");
+        CheckAllDowned();
+    }
+
     public bool TryGetPeerHealth(int peer, out float health) => peerHealths.TryGetValue(peer, out health);
     public void SetPeerHealth(int peer, float health) => peerHealths[peer] = health;
     public float PeerMaxHealth(int peer) => peerMaxHealths.TryGetValue(peer, out var mh) && mh > 0f ? mh : 100f;
@@ -88,13 +106,8 @@ public sealed class DarkwoodCombatService
     /// <summary>玩家断线：清理其血量/倒地/攻击/营救状态，并复查全员倒地。</summary>
     public void OnPeerDisconnected(int peer)
     {
-        if (activeRescue != null && (activeRescue.TargetId == peer || activeRescue.RescuerId == peer))
-        {
-            var rescueTarget = activeRescue.TargetId;
-            var rescueRescuer = activeRescue.RescuerId;
-            activeRescue = null;
-            BroadcastRescueProgress(rescueTarget, rescueRescuer, 0f, false);
-        }
+        if (activeRescue != null && (activeRescue.TargetId == peer || activeRescue.RescuerId == peer)) CancelRescue();
+        waitingForUprightPose.Remove(peer);
         nextAttackAllowed.Remove(peer);
         peerHealths.Remove(peer);
         peerMaxHealths.Remove(peer);
@@ -111,7 +124,11 @@ public sealed class DarkwoodCombatService
     // ── 周期 ──
     public void TickHost()
     {
-        if (global::Core.Paused || global::Core.loadingGame || Time.timeScale <= 0f) return;
+        if (RescueSuspended)
+        {
+            CancelRescue();
+            return;
+        }
         ScanGuestPerception();
         ScanMonsterDamage();
         SyncHostHealth();
@@ -123,12 +140,14 @@ public sealed class DarkwoodCombatService
 
     private void ExpireLocalInvulnerability()
     {
-        if (localInvulUntil > 0f && Time.unscaledTime >= localInvulUntil)
-        {
-            localInvulUntil = 0f;
-            var player = Player.Instance;
-            if (player != null) player.invulnerable = false;
-        }
+        if (localInvulUntil > 0f && Time.unscaledTime >= localInvulUntil) EndRescueProtection();
+    }
+
+    private void EndRescueProtection()
+    {
+        if (protectedPlayer != null) protectedPlayer.invulnerable = false;
+        protectedPlayer = null;
+        localInvulUntil = 0f;
     }
 
     // ── 血量心跳 / 怪物伤害 ──
@@ -202,13 +221,7 @@ public sealed class DarkwoodCombatService
                 var health = Mathf.Max(0f, peerHealths.TryGetValue(peer, out var current) ? current : 100f) - monsterDamage;
                 peerHealths[peer] = health;
                 var maxHealth = PeerMaxHealth(peer);
-                if (health <= 0f)
-                {
-                    peerDowned[peer] = true;
-                    BroadcastHealth(peer, 0f, maxHealth, true);
-                    runtime.LogWarning($"玩家 {peer} 被怪物击倒。");
-                    CheckAllDowned();
-                }
+                if (health <= 0f) DownGuest(peer);
                 else BroadcastHealth(peer, health, maxHealth, false);
             }
         }
@@ -237,7 +250,8 @@ public sealed class DarkwoodCombatService
     // ── 倒地 / 复活 ──
     public void OnLocalPlayerDowned()
     {
-        if (DarkwoodDownedPatch.LocalDowned) return;
+        if (DarkwoodDownedPatch.LocalDowned || DarkwoodDownedPatch.AllDowned) return;
+        localDownConfirmed = false;
         DarkwoodDownedPatch.EnterLocalDowned();
         runtime.LogWarning("本地玩家倒地！等待队友营救……");
         if (runtime.Session.IsHost)
@@ -257,27 +271,34 @@ public sealed class DarkwoodCombatService
         if (player == null) return;
         if (health.Downed || health.Health <= 0f)
         {
-            if (!DarkwoodDownedPatch.LocalDowned)
-            {
-                try { player.die(); } catch { DarkwoodDownedPatch.EnterLocalDowned(); }
-            }
+            OnLocalPlayerDowned();
+            localDownConfirmed = true;
         }
-        else
+        else if (DarkwoodDownedPatch.LocalDowned)
         {
-            if (DarkwoodDownedPatch.LocalDowned) ReviveLocal(health.Health);
-            else player.setHealth(health.Health);
+            // An older, non-lethal hit can still be in transit when we die locally.
+            // TCP orders the host's down confirmation before its eventual revival.
+            if (localDownConfirmed) ReviveLocal(health.Health);
         }
+        else player.setHealth(health.Health);
     }
 
     private void ReviveLocal(float health)
     {
         var player = Player.Instance;
         if (player == null) return;
-        DarkwoodDownedPatch.ReviveLocalPlayer(health, player.maxStamina);
-        player.invulnerable = true;
-        localInvulUntil = Time.unscaledTime + ReviveInvulnerableSeconds;
+        // Both values use max HEALTH. Do not scale stamina by the stamina cap.
+        var stamina = Mathf.Min(health, player.maxStamina);
+        DarkwoodDownedPatch.ReviveLocalPlayer(health, stamina);
+        localDownConfirmed = false;
+        if (!player.invulnerable)
+        {
+            protectedPlayer = player;
+            player.invulnerable = true;
+        }
+        if (protectedPlayer == player) localInvulUntil = Time.unscaledTime + ReviveInvulnerableSeconds;
         if (runtime.Session.IsHost) hostDownedLocal = false;
-        runtime.LogInfo($"已复活：生命 {health:F0}，体力回满，{ReviveInvulnerableSeconds:F0} 秒保护。");
+        runtime.LogInfo($"[RESCUE] revived local={runtime.LocalPeerId} health={player.health:F2} stamina={player.stamina:F2} maxHealth={player.maxHealth:F2}");
     }
 
     private void CheckAllDowned()
@@ -288,6 +309,7 @@ public sealed class DarkwoodCombatService
         {
             if (!peerDowned.TryGetValue(peer, out var downed) || !downed) return;
         }
+        CancelRescue();
         allDownedHandled = true;
         DarkwoodDownedPatch.AllDowned = true;
         runtime.LogWarning("全员倒地——触发原版结局并结束联机会话。");
@@ -310,7 +332,7 @@ public sealed class DarkwoodCombatService
     {
         var player = Player.Instance;
         if (player == null) return;
-        DarkwoodDownedPatch.AllDowned = true;
+        DarkwoodDownedPatch.PrepareVanillaDeath();
         try
         {
             player.die();
@@ -325,161 +347,168 @@ public sealed class DarkwoodCombatService
     }
 
     // ── 营救 ──
+    private bool RescueSuspended => runtime.Session.State != ConnectionState.Ready ||
+        DarkwoodDownedPatch.AllDowned || global::Core.Paused || global::Core.loadingGame || Time.timeScale <= 0f;
+
+    internal int NearbyDowned { get; private set; } = -1;
+    private DarkwoodMultiplayerPanel? panel;
+
     public void PollRescueHotkey()
     {
-        if (!runtime.Session.IsActive || DarkwoodDownedPatch.AllDowned) return;
-        if (DarkwoodDownedPatch.LocalDowned) return;
-        if (!Input.GetKeyDown(KeyCode.F4)) return;
-        if (runtime.Session.IsHost) HandleRescueIntent(0, IsRescuing(0));
-        else runtime.SendToHost(ProtocolMessageType.RescueRequest, ReplicationProtocolCodec.Encode(new RescueRequestMessage(runtime.LocalPeerId, IsRescuing(runtime.LocalPeerId))));
+        var now = Time.unscaledTime;
+        if (lastRescueProgress.Active && now - lastProgressAt > 1.5f) lastRescueProgress = default;
+        NearbyDowned = -1;
+        if (!runtime.Session.IsActive || runtime.Session.State != ConnectionState.Ready)
+        {
+            localHold = false;
+            return;
+        }
+
+        var player = Player.Instance;
+        if (!RescueSuspended && player != null && player.alive && !player.dying &&
+            !DarkwoodDownedPatch.LocalDowned && !global::Core.forbidInputs && player.Inventory != null && !player.Inventory.open)
+        {
+            if (panel == null) panel = DarkwoodAdapterRuntime.Instance?.GetComponent<DarkwoodMultiplayerPanel>();
+            if ((panel == null || !panel.IsVisible) && !player.inMenu())
+                NearbyDowned = runtime.Session.IsHost
+                    ? NearestDowned(0, player.transform.position)
+                    : runtime.Players.RemotePlayers.NearestDowned(player.transform.position);
+        }
+
+        var held = NearbyDowned >= 0 && Application.isFocused && Input.GetKey(KeyCode.F);
+        UpdateLocalHold(held, now);
+    }
+
+    private void UpdateLocalHold(bool held, float now)
+    {
+        if (!held && !localHold) return;
+        if (held && localHold && now < nextPulse) return;
+        localHold = held;
+        nextPulse = now + RescueHold.PulseInterval;
+        if (runtime.Session.IsHost) HandleRescueIntent(0, !held);
+        else runtime.SendToHost(ProtocolMessageType.RescueRequest,
+            ReplicationProtocolCodec.Encode(new RescueRequestMessage(runtime.LocalPeerId, !held)));
+    }
+
+    private bool TryRescuePosition(int id, out Vector3 position)
+    {
+        position = default;
+        if (id == 0)
+        {
+            var player = Player.Instance;
+            if (player == null) return false;
+            position = player.transform.position;
+            return true;
+        }
+        return runtime.ReadyPeers.Contains(id) &&
+            runtime.Players.RemotePlayers.TryObserve(id, out _, out _, out _) &&
+            runtime.Players.TryGetRemotePosition(id, out position);
+    }
+
+    private int NearestDowned(int rescuer, Vector3 origin)
+    {
+        var nearest = -1;
+        var best = RescueHold.Range * RescueHold.Range;
+        void Consider(int id)
+        {
+            if (id == rescuer || !IsDown(id) || !TryRescuePosition(id, out var p)) return;
+            var dx = p.x - origin.x;
+            var dz = p.z - origin.z;
+            var distance = dx * dx + dz * dz;
+            if (distance < best || (distance == best && (nearest < 0 || id < nearest)))
+            {
+                nearest = id;
+                best = distance;
+            }
+        }
+        Consider(0);
+        foreach (var peer in runtime.ReadyPeers) Consider(peer);
+        return nearest;
     }
 
     public void HandleRescueIntent(int rescuerId, bool cancel)
     {
         if (!runtime.Session.IsHost) return;
-        if (cancel)
+        if (cancel || RescueSuspended || IsDown(rescuerId))
         {
-            if (activeRescue != null && activeRescue.RescuerId == rescuerId) CancelRescue();
+            if (activeRescue?.RescuerId == rescuerId) CancelRescue();
             return;
         }
-        if (activeRescue != null) return; // 同一时间只允许一个营救
-        if (rescuerId == 0)
+        var now = Time.unscaledTime;
+        if (activeRescue != null)
         {
-            if (hostDownedLocal) return;
+            if (activeRescue.RescuerId != rescuerId) return;
+            if (activeRescue.Pulse(rescuerId, now)) return;
+            CancelRescue();
         }
-        else
-        {
-            if (!runtime.ReadyPeers.Contains(rescuerId)) return;
-            if (peerDowned.TryGetValue(rescuerId, out var rescuerDowned) && rescuerDowned) return;
-        }
-        var rescuerPosition = GetPlayerPosition(rescuerId);
-        var bestTarget = -1;
-        var bestSq = RescueRange * RescueRange;
-        if (hostDownedLocal && rescuerId != 0)
-        {
-            var sq = SqrDistance(rescuerPosition, GetPlayerPosition(0));
-            if (sq <= bestSq) { bestSq = sq; bestTarget = 0; }
-        }
-        foreach (var peer in runtime.ReadyPeers.ToArray())
-        {
-            if (peer == rescuerId) continue;
-            if (!peerDowned.TryGetValue(peer, out var downed) || !downed) continue;
-            if (!runtime.Players.TryGetRemotePosition(peer, out var position)) continue;
-            var sq = SqrDistance(rescuerPosition, position);
-            if (sq <= bestSq) { bestSq = sq; bestTarget = peer; }
-        }
-        if (bestTarget < 0)
-        {
-            var nearestSq = float.MaxValue;
-            if (hostDownedLocal && rescuerId != 0) nearestSq = SqrDistance(rescuerPosition, GetPlayerPosition(0));
-            runtime.LogInfo($"营救请求被拒绝：玩家 {rescuerId} 附近没有倒地的队友（最近倒地距离 {Mathf.Sqrt(nearestSq):F1} 米，有效范围 {RescueRange:F0} 米）。");
-            runtime.Queue(rescuerId, ProtocolMessageType.RescueProgress, ReplicationProtocolCodec.Encode(new RescueProgressMessage(rescuerId, rescuerId, 0f, false)));
-            return;
-        }
-        activeRescue = new RescueSession { TargetId = bestTarget, RescuerId = rescuerId, StartedAt = Time.unscaledTime };
-        nextRescueBroadcast = 0f;
-        if (rescuerId == 0 && !DarkwoodDownedPatch.LocalDowned) { rescueLockedByMe = true; global::Core.forbidInputs = true; }
-        BroadcastRescueProgress(bestTarget, rescuerId, 0f, true);
-        runtime.LogInfo($"营救开始：玩家 {rescuerId} → 倒地玩家 {bestTarget}（{RescueDurationSeconds:F0} 秒）。");
+        if (!TryRescuePosition(rescuerId, out var origin)) return;
+        var target = NearestDowned(rescuerId, origin);
+        if (target < 0) return;
+        activeRescue = new RescueHold(rescuerId, target, now);
+        nextRescueBroadcast = now + 0.1f;
+        BroadcastRescueProgress(target, rescuerId, 0f, true);
+        runtime.LogInfo($"[RESCUE] start rescuer={rescuerId} target={target} duration={RescueHold.Duration}s");
     }
 
     private void TickRescue()
     {
-        if (activeRescue == null) return;
-        if (ShouldCancelRescue()) { CancelRescue(); return; }
-        var progress = Mathf.Clamp01((Time.unscaledTime - activeRescue.StartedAt) / RescueDurationSeconds);
-        if (progress >= 1f) { CompleteRescue(); return; }
-        if (Time.unscaledTime >= nextRescueBroadcast)
+        var hold = activeRescue;
+        if (hold == null) return;
+        var now = Time.unscaledTime;
+        if (!hold.IsHeld(now) || IsDown(hold.RescuerId) || !IsDown(hold.TargetId) ||
+            !TryRescuePosition(hold.RescuerId, out var from) || !TryRescuePosition(hold.TargetId, out var to) ||
+            !RescueHold.InRange(from.x - to.x, from.z - to.z))
         {
-            nextRescueBroadcast = Time.unscaledTime + 0.1f;
-            BroadcastRescueProgress(activeRescue.TargetId, activeRescue.RescuerId, progress, true);
+            CancelRescue();
+            return;
         }
-    }
-
-    private bool ShouldCancelRescue()
-    {
-        if (activeRescue == null) return true;
-        var rescuer = activeRescue.RescuerId;
-        var target = activeRescue.TargetId;
-        if (rescuer == 0)
-        {
-            if (hostDownedLocal) return true;
-        }
-        else
-        {
-            if (!runtime.ReadyPeers.Contains(rescuer)) return true;
-            if (peerDowned.TryGetValue(rescuer, out var rescuerDowned) && rescuerDowned) return true;
-        }
-        if (target == 0)
-        {
-            if (!hostDownedLocal) return true;
-        }
-        else if (!(peerDowned.TryGetValue(target, out var targetDowned) && targetDowned)) return true;
-        if (SqrDistance(GetPlayerPosition(rescuer), GetPlayerPosition(target)) > RescueRange * RescueRange) return true;
-        return false;
+        var progress = hold.Progress(now);
+        if (progress >= 1f) { CompleteRescue(hold); return; }
+        if (now < nextRescueBroadcast) return;
+        nextRescueBroadcast = now + 0.1f;
+        BroadcastRescueProgress(hold.TargetId, hold.RescuerId, progress, true);
     }
 
     private void CancelRescue()
     {
         if (activeRescue == null) return;
-        var target = activeRescue.TargetId;
-        var rescuer = activeRescue.RescuerId;
+        var hold = activeRescue;
         activeRescue = null;
-        if (rescuer == 0) { rescueLockedByMe = false; if (!DarkwoodDownedPatch.LocalDowned) global::Core.forbidInputs = false; }
-        BroadcastRescueProgress(target, rescuer, 0f, false);
-        runtime.LogInfo("营救取消（进度归零，双方解锁）。");
+        BroadcastRescueProgress(hold.TargetId, hold.RescuerId, 0f, false);
+        runtime.LogInfo($"[RESCUE] cancel rescuer={hold.RescuerId} target={hold.TargetId}");
     }
 
-    private void CompleteRescue()
+    private void CompleteRescue(RescueHold hold)
     {
-        if (activeRescue == null) return;
-        var target = activeRescue.TargetId;
-        var rescuer = activeRescue.RescuerId;
+        var target = hold.TargetId;
+        var maxHealth = target == 0 ? Player.Instance.maxHealth : PeerMaxHealth(target);
+        var health = RescueHold.RevivedValue(maxHealth);
         activeRescue = null;
-        if (rescuer == 0) { rescueLockedByMe = false; if (!DarkwoodDownedPatch.LocalDowned) global::Core.forbidInputs = false; }
-        if (target == 0)
-        {
-            var player = Player.Instance;
-            var maxHealth = player != null ? player.maxHealth : 100f;
-            var health = maxHealth * ReviveHealthFraction;
-            if (player != null) ReviveLocal(health);
-            BroadcastHealth(0, health, maxHealth, false);
-        }
+        if (target == 0) ReviveLocal(health);
         else
         {
-            var maxHealth = PeerMaxHealth(target);
-            var health = maxHealth * ReviveHealthFraction;
             peerHealths[target] = health;
             peerDowned[target] = false;
-            BroadcastHealth(target, health, maxHealth, false);
+            waitingForUprightPose.Add(target);
+            nextGuestHitAllowed[target] = Time.unscaledTime + ReviveInvulnerableSeconds;
         }
-        BroadcastRescueProgress(target, rescuer, 1f, false);
-        runtime.LogInfo($"营救完成：玩家 {target} 复活（生命上限的 10%，体力回满）。");
+        BroadcastHealth(target, health, maxHealth, false);
+        BroadcastRescueProgress(target, hold.RescuerId, 1f, false);
+        runtime.LogInfo($"[RESCUE] complete rescuer={hold.RescuerId} target={target} health={health:F2}");
     }
 
     public void HandleRescueProgress(RescueProgressMessage progress)
     {
         lastRescueProgress = progress;
-        var myId = runtime.LocalPeerId;
-        if (progress.RescuerId != myId) return;
-        if (progress.Active && !rescueLockedByMe)
-        {
-            rescueLockedByMe = true;
-            global::Core.forbidInputs = true;
-        }
-        else if (!progress.Active && rescueLockedByMe)
-        {
-            rescueLockedByMe = false;
-            if (!DarkwoodDownedPatch.LocalDowned) global::Core.forbidInputs = false;
-        }
+        lastProgressAt = Time.unscaledTime;
     }
 
     private void BroadcastRescueProgress(int targetId, int rescuerId, float progress, bool active)
     {
         var message = new RescueProgressMessage(targetId, rescuerId, progress, active);
+        HandleRescueProgress(message);
         var payload = ReplicationProtocolCodec.Encode(message);
         foreach (var readyPeer in runtime.ReadyPeers.ToArray()) runtime.Queue(readyPeer, ProtocolMessageType.RescueProgress, payload);
-        if (runtime.Session.IsHost && active) lastRescueProgress = message;
     }
 
     // ── 攻击锚点 / 近战 ──
@@ -533,13 +562,6 @@ public sealed class DarkwoodCombatService
     }
 
     // ── 工具 ──
-    private Vector3 GetPlayerPosition(int playerId)
-    {
-        if (playerId == 0) { var player = Player.Instance; return player != null ? player.transform.position : Vector3.zero; }
-        if (runtime.Players.TryGetRemotePosition(playerId, out var position)) return position;
-        return Vector3.zero;
-    }
-
     private static float SqrDistance(Vector3 a, Vector3 b) { var dx = a.x - b.x; var dy = a.y - b.y; var dz = a.z - b.z; return dx * dx + dy * dy + dz * dz; }
 
     public void Reset()
@@ -548,9 +570,15 @@ public sealed class DarkwoodCombatService
         peerHealths.Clear(); peerMaxHealths.Clear(); peerDowned.Clear(); nextGuestHitAllowed.Clear(); nextAttackAllowed.Clear();
         foreach (var anchor in remoteAttackAnchors.Values) if (anchor != null) UnityEngine.Object.Destroy(anchor);
         remoteAttackAnchors.Clear();
-        localInvulUntil = 0f; activeRescue = null; hostDownedLocal = false; allDownedHandled = false;
+        EndRescueProtection();
+        localDownConfirmed = false;
+        activeRescue = null; hostDownedLocal = false; allDownedHandled = false;
         nextMonsterDamageScan = 0f; nextHealthHeartbeat = 0f; lastBroadcastHostHealth = float.MaxValue;
-        nextRescueBroadcast = 0f; rescueLockedByMe = false; lastRescueProgress = default;
+        waitingForUprightPose.Clear();
+        nextRescueBroadcast = nextPulse = lastProgressAt = 0f;
+        localHold = false;
+        NearbyDowned = -1;
+        lastRescueProgress = default;
         DarkwoodDownedPatch.Reset();
     }
 }

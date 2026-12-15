@@ -11,6 +11,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     private Rect windowRect = new Rect(40f, 20f, 430f, 520f);
     private Vector2 scrollPosition;
     private bool visible;
+    internal bool IsVisible => visible;
     private bool f6WasDown;
     private bool f9WasDown;
     // 自动化联机测试（环境变量 DMF_AUTOTEST=host|client）：绕过 UI/输入层，直接走生产路径。

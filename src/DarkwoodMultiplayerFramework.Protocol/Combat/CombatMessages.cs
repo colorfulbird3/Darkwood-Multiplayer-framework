@@ -14,8 +14,7 @@ public readonly struct GuestProfileMessage
     public float Health {get;} public float MaxHealth {get;} public bool Downed {get;}
 }
 
-/// <summary>Host-authoritative per-player health state. Clients apply it only for their own player id.</summary>
-
+/// <summary>Reliable hold pulse. Cancel releases the key. The host picks and locks the target.</summary>
 public readonly struct RescueRequestMessage
 {
     public RescueRequestMessage(int playerId, bool cancel) { PlayerId=playerId; Cancel=cancel; }

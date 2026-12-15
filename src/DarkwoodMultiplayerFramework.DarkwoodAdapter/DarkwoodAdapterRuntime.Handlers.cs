@@ -154,8 +154,8 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             var pose = ReplicationProtocolCodec.DecodePlayerPose(envelope.Payload);
             if (!runtime.readyPeers.Contains(peer.PeerId) || pose.Scene != runtime.CurrentScene) return;
-            runtime.Combat.SetPeerMaxHealth(peer.PeerId, pose.MaxHealth);
-            pose = new PlayerPoseMessage(peer.PeerId, pose.Sequence, runtime.CurrentScene, pose.X, pose.Y, pose.Z, pose.Qx, pose.Qy, pose.Qz, pose.Qw, pose.MaxHealth, pose.Flags, pose.TorsoClip, pose.TorsoFrame, pose.LegsClip, pose.LegsFrame);
+            var flags = runtime.Combat.AcceptPeerPose(peer.PeerId, pose.MaxHealth, pose.Flags);
+            pose = new PlayerPoseMessage(peer.PeerId, pose.Sequence, runtime.CurrentScene, pose.X, pose.Y, pose.Z, pose.Qx, pose.Qy, pose.Qz, pose.Qw, pose.MaxHealth, flags, pose.TorsoClip, pose.TorsoFrame, pose.LegsClip, pose.LegsFrame);
             runtime.Players.UpdateRemotePosition(peer.PeerId, new Vector3(pose.X, pose.Y, pose.Z));
             runtime.Players.RemotePlayers.Apply(pose, 0);
             var payload = ReplicationProtocolCodec.Encode(pose);

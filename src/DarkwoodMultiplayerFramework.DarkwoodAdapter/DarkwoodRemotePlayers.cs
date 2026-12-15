@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using DarkwoodMultiplayerFramework.Protocol;
+using DarkwoodMultiplayerFramework.Core;
 using UnityEngine;
 
 namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
@@ -24,7 +25,22 @@ public sealed class DarkwoodRemotePlayers
             try { avatar = Create(pose.PlayerId, player); avatars[pose.PlayerId] = avatar; }
             catch (Exception error) { Logger?.Invoke($"远端模型创建失败：玩家 {pose.PlayerId}：{error.Message}"); return; }
         }
-        if(pose.Sequence<=avatar.Sequence)return;avatar.Sequence=pose.Sequence;avatar.Flags=pose.Flags;avatar.Target=new Vector3(pose.X,pose.Y,pose.Z);avatar.Rotation=new Quaternion(pose.Qx,pose.Qy,pose.Qz,pose.Qw);avatar.LastSeen=Time.unscaledTime;avatar.Root.SetActive(true);if((pose.Flags&PlayerPoseFlags.Downed)==0){ApplyClip(avatar.Torso,pose.TorsoClip,pose.TorsoFrame);ApplyClip(avatar.Legs,pose.LegsClip,(pose.Flags&3)==0?0:pose.LegsFrame);}
+        if (pose.Sequence <= avatar.Sequence) return;
+        avatar.Sequence = pose.Sequence;
+        avatar.Flags = pose.Flags;
+        avatar.Target = new Vector3(pose.X, pose.Y, pose.Z);
+        avatar.Rotation = new Quaternion(pose.Qx, pose.Qy, pose.Qz, pose.Qw);
+        avatar.LastSeen = Time.unscaledTime;
+        avatar.Root.SetActive(true);
+        if ((pose.Flags & PlayerPoseFlags.Downed) != 0)
+        {
+            avatar.Root.transform.position = avatar.Target;
+            if (avatar.Torso != null && avatar.Torso.Library != null && avatar.Torso.Library.GetClipByName("Sleep") != null)
+                ApplyClip(avatar.Torso, "Sleep", 0);
+            return;
+        }
+        ApplyClip(avatar.Torso,pose.TorsoClip,pose.TorsoFrame);
+        ApplyClip(avatar.Legs,pose.LegsClip,(pose.Flags&3)==0?0:pose.LegsFrame);
     }
     internal bool TryObserve(int peer, out Transform target, out byte flags, out float age)
     {
@@ -34,6 +50,24 @@ public sealed class DarkwoodRemotePlayers
         flags = a.Flags;
         age = Time.unscaledTime - a.LastSeen;
         return age <= 1.5f;
+    }
+
+    internal int NearestDowned(Vector3 origin)
+    {
+        var nearest = -1;
+        var best = RescueHold.Range * RescueHold.Range;
+        foreach (var peer in avatars.Keys)
+        {
+            if (!TryObserve(peer, out var avatar, out var flags, out _) || (flags & PlayerPoseFlags.Downed) == 0) continue;
+            var delta = avatar.position - origin;
+            var distance = delta.x * delta.x + delta.z * delta.z;
+            if (distance < best || (distance == best && (nearest < 0 || peer < nearest)))
+            {
+                best = distance;
+                nearest = peer;
+            }
+        }
+        return nearest;
     }
 
     public bool TryGetPosition(int playerId,out Vector3 position)

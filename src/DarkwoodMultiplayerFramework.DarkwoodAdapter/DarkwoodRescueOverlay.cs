@@ -1,50 +1,77 @@
-using DarkwoodMultiplayerFramework.Protocol;
 using UnityEngine;
 
 namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 
-/// <summary>World-space rescue progress bar drawn above the downed player's head.</summary>
+/// <summary>Screen-space strip anchored to the target in the game camera.</summary>
 public sealed class DarkwoodRescueOverlay : MonoBehaviour
 {
-    private static GUIStyle? labelStyle;
-    /// <summary>FIX-014：GUI.skin 只能在 OnGUI 上下文内访问；静态构造在 OnGUI 外会抛 ArgumentException（0.8.8-alpha.6 实机崩溃）。改为懒初始化。</summary>
-    private static GUIStyle LabelStyle
-    {
-        get
-        {
-            if (labelStyle == null)
-            {
-                labelStyle = new GUIStyle(GUI.skin.label)
-                {
-                    fontSize = 12,
-                    alignment = TextAnchor.MiddleCenter,
-                    fontStyle = FontStyle.Bold
-                };
-            }
-            return labelStyle;
-        }
-    }
+    private Camera? gameCamera;
+    private GUIStyle? prompt;
+    private Font? font;
 
     private void OnGUI()
     {
+        if (Event.current.type != EventType.Repaint) return;
         var runtime = DarkwoodAdapterRuntime.Instance;
-        if (runtime == null) return;
+        if (runtime == null || runtime.Combat == null || DarkwoodDownedPatch.AllDowned) return;
         var progress = runtime.LastRescueProgress;
-        if (!progress.Active || progress.Progress <= 0f || progress.Progress > 1f) return;
-        if (!runtime.TryGetKnownPlayerPosition(progress.TargetId, out var position)) return;
-        var camera = Camera.main;
-        if (camera == null) return;
-        var screen = camera.WorldToScreenPoint(position + new Vector3(0f, 2.4f, 0f));
-        if (screen.z <= 0f) return;
-        screen.y = Screen.height - screen.y;
-        const float width = 96f;
-        const float height = 10f;
-        var rect = new Rect(screen.x - width / 2f, screen.y - 28f, width, height);
-        GUI.color = new Color(0f, 0f, 0f, 0.65f);
-        GUI.DrawTexture(rect, Texture2D.whiteTexture);
-        GUI.color = new Color(0.35f, 0.9f, 0.4f, 0.95f);
-        GUI.DrawTexture(new Rect(rect.x + 1f, rect.y + 1f, (rect.width - 2f) * progress.Progress, rect.height - 2f), Texture2D.whiteTexture);
-        GUI.color = Color.white;
-        GUI.Label(new Rect(screen.x - 90f, screen.y - 46f, 180f, 20f), "营救中 " + Mathf.RoundToInt(progress.Progress * 100f) + "%", LabelStyle);
+        var target = progress.Active ? progress.TargetId : runtime.Combat.NearbyDowned;
+        if (target < 0 || !runtime.TryGetKnownPlayerPosition(target, out var position)) return;
+        if (gameCamera == null || !gameCamera.isActiveAndEnabled)
+        {
+            var main = Singleton<CamMain>.Instance;
+            gameCamera = main != null ? main.GetComponent<Camera>() : Camera.main;
+        }
+        if (gameCamera == null) return;
+        var screen = gameCamera.WorldToScreenPoint(position);
+        if (screen.z <= 0f || screen.x < 0f || screen.y < 0f || screen.x > Screen.width || screen.y > Screen.height) return;
+
+        var scale = Mathf.Clamp(Screen.height / 900f, 0.85f, 1.6f);
+        var width = Mathf.Round(156f * scale);
+        var height = Mathf.Round(12f * scale);
+        var x = Mathf.Round(Mathf.Clamp(screen.x - width * 0.5f, 4f, Screen.width - width - 4f));
+        var y = Mathf.Round(Mathf.Max(4f, Screen.height - screen.y - 66f * scale));
+        var color = GUI.color;
+        var depth = GUI.depth;
+        try
+        {
+            GUI.depth = -100;
+            if (!progress.Active)
+            {
+                if (prompt == null)
+                {
+                    font = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei UI", "SimHei", "Arial" }, 16);
+                    prompt = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, font = font };
+                    prompt.normal.textColor = Color.white;
+                }
+                prompt.fontSize = Mathf.RoundToInt(15f * scale);
+                var labelWidth = Mathf.Round(82f * scale);
+                var label = new Rect(x + (width - labelWidth) * 0.5f, y - 6f * scale, labelWidth, 28f * scale);
+                GUI.color = new Color(0f, 0f, 0f, 0.85f);
+                GUI.DrawTexture(label, Texture2D.whiteTexture);
+                GUI.color = Color.white;
+                GUI.Label(label, "按F救援", prompt);
+                return;
+            }
+
+            GUI.color = Color.black;
+            GUI.DrawTexture(new Rect(x, y, width, height), Texture2D.whiteTexture);
+            var fill = Mathf.Round((width - 4f) * Mathf.Clamp01(progress.Progress));
+            if (fill > 0f)
+            {
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(x + 2f, y + 2f, fill, height - 4f), Texture2D.whiteTexture);
+            }
+        }
+        finally
+        {
+            GUI.color = color;
+            GUI.depth = depth;
+        }
+    }
+
+    private void OnDestroy()
+    {
+        if (font != null) Destroy(font);
     }
 }

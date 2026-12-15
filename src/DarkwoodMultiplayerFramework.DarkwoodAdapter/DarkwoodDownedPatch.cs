@@ -15,9 +15,22 @@ public static class DarkwoodDownedPatch
     public static bool LocalDowned { get; private set; }
     public static bool AllDowned { get; set; }
     private static RigidbodyConstraints previousConstraints;
+    private static Player? pinned;
+    private static Rigidbody? pinnedBody;
+    private static Vector3 downedPosition;
+    private static bool previousInputLock;
 
     public static void Reset()
     {
+        // Leaving a session must not keep the local player frozen in the next world.
+        if (LocalDowned && !AllDowned && pinned != null && pinned == Player.Instance &&
+            DarkwoodAdapterRuntime.Instance?.IsQuitting != true)
+        {
+            var value = DarkwoodMultiplayerFramework.Core.RescueHold.RevivedValue(pinned.maxHealth);
+            ReviveLocalPlayer(value, Mathf.Min(value, pinned.maxStamina));
+        }
+        pinned = null;
+        pinnedBody = null;
         LocalDowned = false;
         AllDowned = false;
     }
@@ -25,7 +38,9 @@ public static class DarkwoodDownedPatch
     private static bool InterceptActive()
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
-        return runtime != null && runtime.IsMultiplayerActive && !AllDowned;
+        return runtime != null && runtime.IsMultiplayerActive &&
+            runtime.State == DarkwoodMultiplayerFramework.Core.ConnectionState.Ready &&
+            (!runtime.IsHost || runtime.ReadyPeerCount > 0 || LocalDowned) && !AllDowned;
     }
 
     [HarmonyPatch(typeof(Player), nameof(Player.die))]
@@ -34,8 +49,7 @@ public static class DarkwoodDownedPatch
     {
         if (__instance != Player.Instance) return true;
         var runtime = DarkwoodAdapterRuntime.Instance;
-        if (runtime == null || !runtime.IsMultiplayerActive) return true;
-        if (AllDowned) return true; // vanilla ending is running
+        if (runtime == null || !InterceptActive()) return true;
         runtime.Combat.OnLocalPlayerDowned(); // 倒地状态归战斗服务
         return false; // skip the vanilla death sequence
     }
@@ -57,15 +71,20 @@ public static class DarkwoodDownedPatch
         if (LocalDowned) return;
         var player = Player.Instance;
         if (player == null) return;
+        pinned = player;
+        downedPosition = player.transform.position;
+        pinnedBody = player.GetComponent<Rigidbody>();
+        previousInputLock = global::Core.forbidInputs;
         LocalDowned = true;
-        var body = player.GetComponent<Rigidbody>();
-        if (body != null)
+        if (pinnedBody != null)
         {
-            previousConstraints = body.constraints;
-            body.constraints = RigidbodyConstraints.FreezeAll;
+            previousConstraints = pinnedBody.constraints;
+            if (!pinnedBody.isKinematic) pinnedBody.velocity = Vector3.zero;
+            pinnedBody.constraints = RigidbodyConstraints.FreezeAll;
         }
         player.alive = false;
         global::Core.forbidInputs = true;
+        player.halt();
         try { player.interruptAllActions(); } catch { }
         if (player.charactersAttackingMe != null)
         {
@@ -83,23 +102,66 @@ public static class DarkwoodDownedPatch
                 catch { }
             }
         }
-        try { player.lieDown(); } catch { }
-        // Keep health at/below zero while downed so regen cannot wake the player.
-        if (player.health > 0f) player.health = 0f;
+        player.health = 0f;
+        player.lieDown();
+        // Player.Update exits early while dead. Display the lying pose without
+        // firing the vanilla end-of-sleep callback before the rescue finishes.
+        var torso = player.torsoAnimator;
+        if (torso != null && torso.Library != null && torso.Library.GetClipByName("Sleep") != null)
+        {
+            torso.PlayFromFrame("Sleep", 0);
+            torso.SetFrame(0, false);
+            torso.Pause();
+        }
     }
 
-    /// <summary>Revives the LOCAL player: given health, full stamina, input restored, back on their feet.</summary>
+    internal static void KeepStill()
+    {
+        if (!LocalDowned || AllDowned || pinned == null || pinned != Player.Instance) return;
+        global::Core.forbidInputs = true;
+        if (pinnedBody != null) pinnedBody.constraints = RigidbodyConstraints.FreezeAll;
+        if (pinned.transform.position != downedPosition) pinned.transform.position = downedPosition;
+    }
+
+    private static Player? ReleasePlayer()
+    {
+        var player = pinned;
+        if (pinnedBody != null) pinnedBody.constraints = previousConstraints;
+        pinned = null;
+        pinnedBody = null;
+        LocalDowned = false;
+        if (player == null || player != Player.Instance) return null;
+        player.alive = true;
+        global::Core.forbidInputs = previousInputLock;
+        if (player.torsoAnimator != null) player.torsoAnimator.Stop();
+        player.onEndSleep();
+        return player;
+    }
+
+    internal static void PrepareVanillaDeath()
+    {
+        AllDowned = true;
+        if (LocalDowned) ReleasePlayer();
+    }
+
     public static void ReviveLocalPlayer(float health, float stamina)
     {
-        var player = Player.Instance;
+        var player = ReleasePlayer();
         if (player == null) return;
-        player.alive = true;
         player.setHealth(health);
         player.stamina = stamina;
-        try { player.interruptAllActions(); } catch { }
-        var body = player.GetComponent<Rigidbody>();
-        if (body != null) body.constraints = previousConstraints;
-        if (!AllDowned) global::Core.forbidInputs = false;
-        LocalDowned = false;
+        // Drain zero to refresh the vanilla HUD and restart the normal regen delay.
+        // Failure to refresh a missing HUD must not interrupt the host's revive broadcast.
+        try
+        {
+            if (global::Core.noStaminaDrain)
+                AccessTools.Method(typeof(Player), "updateStaminaBar")?.Invoke(player, null);
+            else
+                AccessTools.Method(typeof(Player), "drainStamina")?.Invoke(player, new object[] { 0f });
+        }
+        catch (System.Exception error)
+        {
+            (DarkwoodAdapterRuntime.Instance as IMultiplayerRuntimeHost)?.LogWarning("救援后刷新体力条失败 " + error.Message);
+        }
     }
 }

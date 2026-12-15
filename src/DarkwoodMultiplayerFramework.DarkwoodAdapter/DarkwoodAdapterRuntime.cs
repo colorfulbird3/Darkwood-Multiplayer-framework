@@ -389,6 +389,11 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     /// <summary>延迟停服（战斗服务的全员倒地结局回调）。</summary>
     internal void ScheduleStop(float delay) => scheduledStopAt = Time.unscaledTime + delay;
 
+    private void LateUpdate()
+    {
+        if (!quitting && DarkwoodDownedPatch.LocalDowned) DarkwoodDownedPatch.KeepStill();
+    }
+
     public void Update()
     {
         if (quitting) return; // 退出阶段不再执行任何每帧调度（防关闭卡死）
@@ -428,9 +433,9 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             log?.LogWarning("注册表需要重建但已有客户端就绪：禁止无协议重建（等待客户端全部断开或场景切换重连）。");
         }
         // 第七刀：主机/客户端周期逻辑分离（单一入口，不再 if/else 交错）。
+        Combat.PollRescueHotkey();
         if (Session.IsHost) TickHost();
         else if (Session.IsClient) TickClient();
-        Combat.PollRescueHotkey();
         if(scheduledStopAt>0f&&Time.unscaledTime>=scheduledStopAt){scheduledStopAt=0f;StopNetwork();}
         Combat.TickClient();
     }

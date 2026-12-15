@@ -61,7 +61,7 @@ public static class ProtocolVersions
 {
     /// <summary>Envelope framing version (ProtocolEnvelope header). Constant within the framework line.</summary>
     public const int EnvelopeProtocol = 3;
-    public const string Framework = "0.8.9.13-pre.1";
+    public const string Framework = "0.8.9.14-pre.1";
 }
 
 public static class ReplicationProtocolCodec
@@ -103,9 +103,25 @@ public static class ReplicationProtocolCodec
     public static byte[] Encode(PlayerHealthMessage m)=>Write(w=>{w.Write(m.PlayerId);w.Write(m.Health);w.Write(m.MaxHealth);w.Write(m.Downed);});
     public static PlayerHealthMessage DecodePlayerHealth(byte[] p)=>Read(p,r=>new PlayerHealthMessage(r.ReadInt32(),r.ReadSingle(),r.ReadSingle(),r.ReadBoolean()));
     public static byte[] Encode(RescueRequestMessage m)=>Write(w=>{w.Write(m.PlayerId);w.Write(m.Cancel);});
-    public static RescueRequestMessage DecodeRescueRequest(byte[] p)=>Read(p,r=>new RescueRequestMessage(r.ReadInt32(),r.ReadBoolean()));
+    public static RescueRequestMessage DecodeRescueRequest(byte[] p) => Read(p, r =>
+    {
+        var peer = r.ReadInt32();
+        var cancel = r.ReadByte();
+        if (peer < 0 || cancel > 1) throw new InvalidDataException("Invalid rescue intent.");
+        return new RescueRequestMessage(peer, cancel == 1);
+    });
     public static byte[] Encode(RescueProgressMessage m)=>Write(w=>{w.Write(m.TargetId);w.Write(m.RescuerId);w.Write(m.Progress);w.Write(m.Active);});
-    public static RescueProgressMessage DecodeRescueProgress(byte[] p)=>Read(p,r=>new RescueProgressMessage(r.ReadInt32(),r.ReadInt32(),r.ReadSingle(),r.ReadBoolean()));
+    public static RescueProgressMessage DecodeRescueProgress(byte[] p) => Read(p, r =>
+    {
+        var target = r.ReadInt32();
+        var rescuer = r.ReadInt32();
+        var fraction = r.ReadSingle();
+        var active = r.ReadByte();
+        if (target < 0 || rescuer < 0 || target == rescuer || !(fraction >= 0f && fraction <= 1f) ||
+            active > 1 || (active == 0 && fraction != 0f && fraction != 1f))
+            throw new InvalidDataException("Invalid rescue progress.");
+        return new RescueProgressMessage(target, rescuer, fraction, active == 1);
+    });
     public static byte[] Encode(AllDownedMessage m)=>Array.Empty<byte>();
     public static AllDownedMessage DecodeAllDowned(byte[] p)=>Read(p,r=>new AllDownedMessage());
     public static byte[] Encode(DropItemPayload m)=>Write(w=>{w.Write(m.FromHotbar);w.Write(m.SlotIndex);w.Write(m.Amount);w.Write(m.X);w.Write(m.Y);w.Write(m.Z);w.Write(m.Qx);w.Write(m.Qy);w.Write(m.Qz);w.Write(m.Qw);w.Write((byte)m.Origin);w.Write(m.ContainerValue);w.Write(m.ContainerPersistent);});
