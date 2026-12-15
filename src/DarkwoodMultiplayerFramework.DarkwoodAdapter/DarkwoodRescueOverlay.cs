@@ -27,8 +27,8 @@ public sealed class DarkwoodRescueOverlay : MonoBehaviour
         if (screen.z <= 0f || screen.x < 0f || screen.y < 0f || screen.x > Screen.width || screen.y > Screen.height) return;
 
         var scale = Mathf.Clamp(Screen.height / 900f, 0.85f, 1.6f);
-        var width = Mathf.Round(156f * scale);
-        var height = Mathf.Round(12f * scale);
+        var width = Mathf.Round(52f * scale);
+        var height = Mathf.Round(9.6f * scale);
         var x = Mathf.Round(Mathf.Clamp(screen.x - width * 0.5f, 4f, Screen.width - width - 4f));
         var y = Mathf.Round(Mathf.Max(4f, Screen.height - screen.y - 66f * scale));
         var color = GUI.color;
@@ -46,7 +46,8 @@ public sealed class DarkwoodRescueOverlay : MonoBehaviour
                 }
                 prompt.fontSize = Mathf.RoundToInt(15f * scale);
                 var labelWidth = Mathf.Round(82f * scale);
-                var label = new Rect(x + (width - labelWidth) * 0.5f, y - 6f * scale, labelWidth, 28f * scale);
+                var labelX = Mathf.Round(Mathf.Clamp(screen.x - labelWidth * 0.5f, 4f, Screen.width - labelWidth - 4f));
+                var label = new Rect(labelX, y - 6f * scale, labelWidth, 28f * scale);
                 GUI.color = new Color(0f, 0f, 0f, 0.85f);
                 GUI.DrawTexture(label, Texture2D.whiteTexture);
                 GUI.color = Color.white;
