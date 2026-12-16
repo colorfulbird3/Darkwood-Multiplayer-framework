@@ -19,6 +19,7 @@ public static class HostMessagePolicy
             case ProtocolMessageType.GuestProfileApplied:
             case ProtocolMessageType.PlayerPose:
             case ProtocolMessageType.RescueRequest:
+            case ProtocolMessageType.InstanceVote:
             case ProtocolMessageType.ActionRequest:
                 return live;
             case ProtocolMessageType.InventoryState:

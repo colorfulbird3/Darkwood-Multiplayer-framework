@@ -1,0 +1,109 @@
+using System;
+using System.IO;
+using System.Linq;
+using DarkwoodMultiplayerFramework.Core;
+using DarkwoodMultiplayerFramework.Protocol;
+using Xunit;
+
+namespace DarkwoodMultiplayerFramework.UnitTests;
+
+public class InstanceEntryTests
+{
+    [Theory]
+    [InlineData(0, 4)]
+    [InlineData(4, 0)]
+    public void BothSidesMustVoteAtTheSameEntrance(int first, int second)
+    {
+        var gate = new InstanceEntry();
+        var guests = new[] {4};
+        Assert.True(gate.Vote(1, first, "dream:acid", "acid"));
+        Assert.False(gate.Vote(1, first, "dream:acid", "acid"));
+        Assert.False(gate.Vote(1, second, "outside:acid", "acid"));
+        Assert.False(gate.Vote(1, second, "dream:acid", "other"));
+        Assert.False(gate.CanEnter(guests));
+        Assert.Equal(1, gate.Count);
+        Assert.True(gate.Vote(1, second, "dream:acid", "acid"));
+        Assert.True(gate.CanEnter(guests));
+        gate.Clear();
+        Assert.False(gate.Vote(1, first, "dream:acid", "acid"));
+        Assert.Equal(0, gate.Count);
+    }
+
+    [Fact]
+    public void NewArrivalAndReplacementCannotInheritVotes()
+    {
+        var gate = new InstanceEntry();
+        foreach (var id in new[] {0,1,2}) gate.Vote(gate.Round,id,"outside:well","well");
+        Assert.True(gate.CanEnter(new[] {1,2}));
+        Assert.False(gate.CanEnter(new[] {1,2,3}));
+        Assert.False(gate.CanEnter(new[] {1,3}));
+        Assert.False(gate.CanEnter(Array.Empty<int>()));
+        gate.Clear();
+        Assert.False(gate.CanEnter(new[] {1,2}));
+        Assert.False(gate.Waiting);
+    }
+
+    [Fact]
+    public void CookingDoesNotLockOtherEntrancesOrCarryOverVotes()
+    {
+        var gate = new InstanceEntry();
+        gate.Vote(1, 0, "stove:1:2", "");
+        Assert.True(gate.Vote(1, 1, "outside:well", "well"));
+        Assert.Equal(1, gate.Count);
+        Assert.False(gate.CanEnter(new[] {1}));
+        Assert.False(gate.Vote(1, 0, "stove:1:2", ""));
+        Assert.True(gate.Vote(1, 0, "outside:well", "well"));
+        Assert.True(gate.CanEnter(new[] {1}));
+    }
+
+    [Fact]
+    public void OvenNeedsAnEarnedDreamAndDoesNotChargeTeammates()
+    {
+        var gate = new InstanceEntry();
+        Assert.True(gate.Vote(1,0,"stove:12:-2",""));
+        Assert.False(gate.Vote(1,1,"stove:12:2",""));
+        Assert.True(gate.Vote(1,1,"stove:12:-2",""));
+        Assert.False(gate.CanEnter(new[]{1}));
+        Assert.True(gate.Vote(1,1,"stove:12:-2","random"));
+        Assert.Equal(2, gate.Count);
+        Assert.True(gate.CanEnter(new[]{1}));
+        Assert.False(gate.Vote(1,0,"stove:12:-2","another"));
+        Assert.Equal("random",gate.Destination);
+    }
+
+    [Theory]
+    [InlineData(InstanceOp.Vote, "dream:acid","acid",0,0)]
+    [InlineData(InstanceOp.Waiting,"stove:1:-2","",1,2)]
+    [InlineData(InstanceOp.Enter,"stove:1:-2","dream_bunker_underground_01",2,2)]
+    [InlineData(InstanceOp.Reset,"","",0,0)]
+    [InlineData(InstanceOp.Loaded,"loaded","outside_well_underground_01",0,0)]
+    [InlineData(InstanceOp.Restored,"restored","",0,0)]
+    public void WireRoundTrip(InstanceOp op,string entrance,string target,int count,int total)
+    {
+        var sent = new InstanceMessage(op,2,7,entrance,target,count,total);
+        var bytes = sent.Encode();
+        Assert.Equal(sent,InstanceMessage.Decode(bytes));
+        Assert.Throws<InvalidDataException>(() => InstanceMessage.Decode(bytes.Concat(new byte[]{0}).ToArray()));
+        bytes[0] = 255;
+        Assert.Throws<InvalidDataException>(() => InstanceMessage.Decode(bytes));
+    }
+
+    [Fact]
+    public void HostAcceptsOnlyLiveVotesAndIssuesTheStart()
+    {
+        Assert.False(HostMessagePolicy.Accepts(ProtocolMessageType.InstanceState,true,true));
+        Assert.False(HostMessagePolicy.Accepts(ProtocolMessageType.InstanceVote,false,true));
+        Assert.True(HostMessagePolicy.Accepts(ProtocolMessageType.InstanceVote,true,true));
+        foreach (var m in new[]
+        {
+            new InstanceMessage(InstanceOp.Vote,1,1,"stove:1","",1,1),
+            new InstanceMessage(InstanceOp.Enter,1,1,"dream:x","x",1,2),
+            new InstanceMessage(InstanceOp.Waiting,1,1,"dream:x","x",3,2),
+            new InstanceMessage(InstanceOp.Enter,1,1,"dream:x","",2,2),
+            new InstanceMessage(InstanceOp.Vote,1,1,"../other","x"),
+            new InstanceMessage(InstanceOp.Restored,1,1,"loaded","x"),
+            new InstanceMessage(InstanceOp.Loaded,1,1,"loaded",""),
+            new InstanceMessage(InstanceOp.Vote,0,1,"dream:x","x")
+        }) Assert.Throws<InvalidDataException>(()=>m.Encode());
+    }
+}
