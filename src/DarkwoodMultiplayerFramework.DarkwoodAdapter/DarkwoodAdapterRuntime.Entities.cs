@@ -53,6 +53,7 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             case ActionKindWire.Pickup: HandlePickupRequest(peer,request);return;
             case ActionKindWire.Attack: HandleAttackRequest(peer,request);return;
+            case ActionKindWire.PadlockUnlock: HandlePadlockUnlock(peer, request); return;
             case ActionKindWire.DoorInteract: HandleDoorInteractRequest(peer,request);return;
             case ActionKindWire.WindowInteract: HandleWindowInteractRequest(peer,request);return;
             case ActionKindWire.ItemActivate: HandleItemActivateRequest(peer,request);return;

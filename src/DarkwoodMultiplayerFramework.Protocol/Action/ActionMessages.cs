@@ -22,7 +22,8 @@ public enum ActionKindWire : byte
     PlayerGrab = 14,          // 从自己背包/快捷栏 grab 到鼠标（Host HeldItems 权威）
     HeldToContainer = 15,     // 鼠标 HeldItem 放入共享容器（Host 权威：空→放/同类→stack/异类→swap）
     StateObjectInteract = 16, // 世界状态对象交互意图（如发电机 toggle）——Host 执行原版逻辑后即时广播权威状态
-    PlayerAction = 17        // 玩家动作事件（本地已执行原版）→ Host Relay 给其他客户端（播放/响应）
+    PlayerAction = 17,       // 玩家动作事件（本地已执行原版）→ Host Relay 给其他客户端（播放/响应）
+    PadlockUnlock = 18       // Host verifies a submitted combination before unlocking.
 }
 
 /// <summary>Drop 来源：决定 Host 从哪个权威状态扣减物品。</summary>

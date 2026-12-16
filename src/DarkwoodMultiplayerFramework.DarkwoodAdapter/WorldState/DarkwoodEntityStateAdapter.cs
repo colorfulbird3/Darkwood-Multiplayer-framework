@@ -35,6 +35,8 @@ public static class DarkwoodEntityStateAdapter
         {
             h = item.health; a = item.invItemAmount; f = Flags(item.destroyed, item.isOn, item.hasPower, item.searched, item.gameObject.activeSelf);
         }
+        if ((c is Item || c is Door) && c.TryGetComponent<Padlock>(out var padlock))
+            f = PadlockSync.WithLock(f, padlock.locked);
         return new EntityStateWire(id.Value, id.IsPersistent, kind, p.x, p.y, p.z, q.x, q.y, q.z, q.w, h, a, b, f, anim, frame, rev);
     }
 
@@ -42,6 +44,9 @@ public static class DarkwoodEntityStateAdapter
     public static void Apply(Component c, EntityStateWire s, bool immediate, HashSet<Character> frozen, HashSet<Character> deadCharacters)
     {
         var p = new Vector3(s.X, s.Y, s.Z); var q = new Quaternion(s.Qx, s.Qy, s.Qz, s.Qw);
+        if ((c is Item || c is Door) && PadlockSync.TryRead(s.Flags, out var locked) &&
+            c.TryGetComponent<Padlock>(out var padlock))
+            DarkwoodAdapterRuntime.ApplyPadlockState(padlock, locked);
         if (c is Character ch)
         {
             // Authoritative death mirror: when the host reports alive 1→0, let the game

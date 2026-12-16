@@ -122,6 +122,10 @@ public sealed partial class DarkwoodAdapterRuntime
         // P0-I：Host Accepted → 客户端在 AuthorityReplayScope 内复演 Darkwood 原版交互方法，再由权威快照 reconcile。
         switch(result.Kind)
         {
+            case ActionKindWire.PadlockUnlock:
+                if (Player.Instance != null)
+                    Player.Instance.displayMessage(Language.Get("Playermsg_padlockSuccess", "UI"));
+                break;
             case ActionKindWire.ContainerGrab: TryReplayContainerGrab(req,result); break;
             case ActionKindWire.PlayerGrab: TryReplayPlayerGrab(req,result); break;
             case ActionKindWire.Pickup:
