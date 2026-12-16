@@ -37,8 +37,13 @@ public sealed class InstanceEntry
         return added;
     }
 
-    public bool CanEnter(ICollection<int> guests)
+    public bool CanEnter(ICollection<int> guests) => CanEnter(guests, guests.Count);
+
+    // A completed handshake counts even while that guest is loading the save.
+    // Only peers that have finished catch-up may actually submit votes.
+    public bool CanEnter(ICollection<int> guests, int connectedGuests)
     {
+        if (guests.Count != connectedGuests) return false;
         if (guests.Count == 0 || !votes.Contains(0) || Destination.Length == 0 || Count != guests.Count + 1) return false;
         foreach (var guest in guests)
             if (guest <= 0 || !votes.Contains(guest)) return false;

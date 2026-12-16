@@ -30,6 +30,22 @@ public class InstanceEntryTests
     }
 
     [Fact]
+    public void LoadingGuestCountsBeforeCatchUpAndMustVoteAfterwards()
+    {
+        var gate = new InstanceEntry();
+        gate.Vote(1, 0, "outside:well", "well");
+        Assert.False(gate.CanEnter(Array.Empty<int>(), 1));
+        gate.Vote(1, 2, "outside:well", "well");
+        Assert.True(gate.CanEnter(new[] {2}, 1));
+        Assert.False(gate.CanEnter(new[] {2}, 2));
+        Assert.False(gate.CanEnter(new[] {2,3}, 2));
+        gate.Vote(1, 3, "outside:well", "well");
+        Assert.True(gate.CanEnter(new[] {2,3}, 2));
+        gate.Clear();
+        Assert.False(gate.CanEnter(new[] {2}, 1));
+    }
+
+    [Fact]
     public void NewArrivalAndReplacementCannotInheritVotes()
     {
         var gate = new InstanceEntry();

@@ -71,6 +71,7 @@ public sealed partial class DarkwoodAdapterRuntime
         var key = "player";
         if (hostSession != null && hostSession.TryGetPeerGuestKey(connectionId, out var guestKey) && !string.IsNullOrWhiteSpace(guestKey)) key = DarkwoodPlayerService.NormalizeGuestKey(guestKey);
         Players.SetGuestKey(connectionId, key);
+        if (entry.Waiting) PublishEntry();
         log?.LogInfo($"已接受玩家连接：{connectionId}（身份 {key}）。");
     }
     private void OnPeerRejected(int connectionId, string error) => log?.LogWarning($"已拒绝玩家连接 {connectionId}：{error}");

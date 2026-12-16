@@ -20,8 +20,9 @@ public sealed partial class DarkwoodAdapterRuntime
     private Transform? entrySource;
     private GUIStyle? countStyle;
 
+    private int ConnectedGuests => hostSession?.ReadyPeerCount ?? 0;
     private bool PartyActive => IsMultiplayerActive && State == ConnectionState.Ready && HostWorldLoaded &&
-        (IsLiveClient || (IsHost && readyPeers.Count > 0)) && !quitting && !DarkwoodDownedPatch.AllDowned;
+        (IsLiveClient || (IsHost && ConnectedGuests > 0)) && !quitting && !DarkwoodDownedPatch.AllDowned;
 
     internal bool IsPartyLocation => PartyActive;
     private static string StoveKey()
@@ -127,7 +128,7 @@ public sealed partial class DarkwoodAdapterRuntime
     private void PublishEntry()
     {
         var m = entry.Waiting
-            ? new InstanceMessage(InstanceOp.Waiting, worldEpoch, entry.Round, entry.Entrance, entry.Destination, entry.Count, readyPeers.Count+1)
+            ? new InstanceMessage(InstanceOp.Waiting, worldEpoch, entry.Round, entry.Entrance, entry.Destination, entry.Count, ConnectedGuests+1)
             : new InstanceMessage(InstanceOp.Reset, worldEpoch, entry.Round, "", "");
         entryStatus = m;
         var data = m.Encode();
@@ -184,7 +185,8 @@ public sealed partial class DarkwoodAdapterRuntime
             ResetEntry(false);
             return;
         }
-        if (!entry.CanEnter(readyPeers) || global::Core.Paused || Player.Instance.inLevelingMenu || Player.Instance.inMenu()) return;
+        if (!entry.CanEnter(readyPeers, ConnectedGuests) || !readyPeers.All(Players.IsInventoryBootstrapReady) ||
+            global::Core.Paused || Player.Instance.inLevelingMenu || Player.Instance.inMenu()) return;
         // A dream may report completion before its final movie has released
         // the camera and time scale. Do not start a second loading coroutine.
         if (Singleton<Controller>.Instance?.playingCutscene == true ||
