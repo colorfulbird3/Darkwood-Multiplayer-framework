@@ -11,6 +11,7 @@ namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 public sealed partial class DarkwoodAdapterRuntime
 {
     private readonly InstanceEntry entry = new();
+    private readonly PendingStoveDream earnedDream = new();
     private InstanceMessage entryStatus;
     private int clientRound = 1;
     private float entryDeadline, startAfter;
@@ -37,10 +38,11 @@ public sealed partial class DarkwoodAdapterRuntime
         var key = StoveKey();
         if (key.Length == 0) return true;
         var joiningDream = entryStatus.Entrance == key && entryStatus.Destination.Length != 0;
-        VoteEntry(key, "");
+        var retry = earnedDream.Retry(key);
+        VoteEntry(key, joiningDream ? "" : retry);
         // The first cook must still earn the level. After a dream is earned the
         // same oven becomes the confirmation point, without charging other players.
-        return !joiningDream;
+        return !joiningDream && retry.Length == 0;
     }
 
     internal bool VisitTransition(DreamTransition transition)
@@ -51,6 +53,7 @@ public sealed partial class DarkwoodAdapterRuntime
         var name = transition.dreamToTransitionTo;
         var stove = Singleton<SkillsMenu>.Instance?.opened == true ? StoveKey() : "";
         var target = string.IsNullOrEmpty(name) ? "random" : name;
+        if (stove.Length > 0) earnedDream.Remember(stove, target);
         VoteEntry(stove.Length > 0 ? stove : "movie:" + target, target);
         transition.dreamToTransitionTo = "";
         d.wantToDream = false;
@@ -157,6 +160,7 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             loadedLocations.Clear();
             pendingLocation = boundLocation = null;
+            earnedDream.Clear();
             replayEntry = false;
             startingDream = startingOutside = "";
             clientRound = 1;
@@ -226,6 +230,7 @@ public sealed partial class DarkwoodAdapterRuntime
                 Singleton<OutsideLocations>.Instance.prepareLocation(m.Destination, entrySource);
                 return;
             }
+            earnedDream.Entered(m.Entrance, m.Destination);
             if (IsHost) foreach (var peer in readyPeers) Players.BeginDream(peer);
             var d = Singleton<Dreams>.Instance;
             startingDream = m.Destination;

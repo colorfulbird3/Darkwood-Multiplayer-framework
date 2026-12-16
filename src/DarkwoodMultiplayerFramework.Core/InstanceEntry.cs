@@ -52,3 +52,27 @@ public sealed class InstanceEntry
         Round = Round == int.MaxValue ? 1 : Round + 1;
     }
 }
+
+/// <summary>An earned level is spent by the game before party confirmation.
+/// Keep its destination across a cancelled vote for the current session.</summary>
+public sealed class PendingStoveDream
+{
+    private string stove = "";
+    private string target = "";
+
+    public void Remember(string entrance, string destination)
+    {
+        if (!entrance.StartsWith("stove:", StringComparison.Ordinal) || destination.Length == 0) return;
+        stove = entrance;
+        target = destination;
+    }
+
+    public string Retry(string entrance) => entrance == stove ? target : "";
+
+    public void Entered(string entrance, string destination)
+    {
+        if (entrance == stove && (target == "random" || target == destination)) Clear();
+    }
+
+    public void Clear() => stove = target = "";
+}

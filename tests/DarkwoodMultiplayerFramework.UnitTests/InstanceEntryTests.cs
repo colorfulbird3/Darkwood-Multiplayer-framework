@@ -43,6 +43,27 @@ public class InstanceEntryTests
         Assert.False(gate.Waiting);
     }
 
+    [Theory]
+    [InlineData("random", "dream_acid")]
+    [InlineData("dream_bunker_underground_01", "dream_bunker_underground_01")]
+    public void CancelledVoteDoesNotSpendTheLevelTwice(string earned, string selected)
+    {
+        var pending = new PendingStoveDream();
+        var gate = new InstanceEntry();
+        pending.Remember("stove:1:2", earned);
+        gate.Vote(1, 0, "stove:1:2", earned);
+        gate.Clear();
+        Assert.Equal("", pending.Retry("stove:3:4"));
+        pending.Entered("dream:other", selected);
+        Assert.Equal(earned, pending.Retry("stove:1:2"));
+        Assert.True(gate.Vote(2, 0, "stove:1:2", pending.Retry("stove:1:2")));
+        Assert.False(gate.CanEnter(new[] {1}));
+        Assert.True(gate.Vote(2, 1, "stove:1:2", ""));
+        Assert.True(gate.CanEnter(new[] {1}));
+        pending.Entered("stove:1:2", selected);
+        Assert.Equal("", pending.Retry("stove:1:2"));
+    }
+
     [Fact]
     public void CookingDoesNotLockOtherEntrancesOrCarryOverVotes()
     {
