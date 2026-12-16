@@ -20,7 +20,7 @@ public sealed class Plugin : BaseUnityPlugin
     public const string Name = "Darkwood Multiplayer Framework - Darkwood Adapter";
     // BepInEx 5 parses this value as System.Version while scanning plugins.
     public const string PluginVersion = "0.8.9.4";
-    public const string DisplayVersion = "0.8.9.4-pre.1";
+    public const string DisplayVersion = "0.8.9.4-pre.2";
     public const string Version = DisplayVersion;
 
     private GameObject? runtimeObject;

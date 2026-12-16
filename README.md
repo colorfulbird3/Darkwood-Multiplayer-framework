@@ -2,7 +2,7 @@
 
 A multiplayer framework experiment for Darkwood.
 
-The [0.8.9.4-pre.1 prerelease](RELEASE-NOTES-0.8.9.4-pre.1.md) adds hold-to-revive and group entry for dreams and side areas. This build is experimental.
+The [0.8.9.4-pre.2 prerelease](RELEASE-NOTES-0.8.9.4-pre.2.md) updates shared padlocks and reconnecting after visiting side areas. It includes [revival and group entry from pre.1](RELEASE-NOTES-0.8.9.4-pre.1.md). Everyone in the session needs the same build.
 
 ## What it does
 
