@@ -2,7 +2,7 @@
 
 A multiplayer framework experiment for Darkwood.
 
-Current status: beta / experimental.
+The [0.8.9.4-pre.1 prerelease](RELEASE-NOTES-0.8.9.4-pre.1.md) adds hold-to-revive and group entry for dreams and side areas. This build is experimental.
 
 ## What it does
 
@@ -11,7 +11,8 @@ Current status: beta / experimental.
 - Save and world snapshot transfer (SHA-256 chunked)
 - Runtime entity replication (loot containers, dropped items, night event enemies)
 - Shared container / inventory sync with optimistic revision checks
-- Basic combat / downed / rescue sync
+- Downed players stay in place while a teammate holds F nearby for seven seconds. Health and stamina each return to 10% of maximum health.
+- For group entry, every connected player must interact at the same entrance. The count at the top of the screen shows how many players are ready. Cooking alone does not trigger a dream.
 
 ## Current limitations
 
@@ -23,7 +24,7 @@ Current status: beta / experimental.
 
 ## Installation
 
-Grab the latest ZIP from Releases, unzip into `BepInEx/plugins/`, then start the game.
+Close the game. Download the installer ZIP for the chosen version from [Releases](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases). Extract the entire archive to a separate folder and run **安装.bat**. Select the game directory that contains **Darkwood.exe** when prompted. Everyone must use the same ZIP.
 
 Hotkeys:
 
@@ -33,7 +34,7 @@ Hotkeys:
 | F1 | host |
 | F2 | join |
 | F3 | stop |
-| F4 | rescue a downed player |
+| Hold F | revive a downed teammate nearby |
 
 Host and client need the same version. Steam online required (saves carry achievement data).
 
@@ -48,7 +49,7 @@ dotnet build '.\src\DarkwoodMultiplayerFramework.sln' -c Release -m:1 -p:MSBuild
 dotnet test '.\tests\DarkwoodMultiplayerFramework.UnitTests\DarkwoodMultiplayerFramework.UnitTests.csproj'
 ```
 
-Unit tests and SelfTests pass; counts are recorded from the actual run at each release in the matching `RELEASE-NOTES-<version>.md` (latest: 50 unit tests / 85 SelfTests). The in-game loopback test covers handshake → save transfer → snapshot → READY.
+See each version’s release notes for test results. The in-game loopback test covers handshake → save transfer → snapshot → READY.
 
 See `docs/` for architecture notes and problem write-ups. See `CONTRIBUTING.md` for development rules.
 
