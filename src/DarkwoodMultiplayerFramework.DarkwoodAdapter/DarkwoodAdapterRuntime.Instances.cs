@@ -185,6 +185,10 @@ public sealed partial class DarkwoodAdapterRuntime
             return;
         }
         if (!entry.CanEnter(readyPeers) || global::Core.Paused || Player.Instance.inLevelingMenu || Player.Instance.inMenu()) return;
+        // A dream may report completion before its final movie has released
+        // the camera and time scale. Do not start a second loading coroutine.
+        if (Singleton<Controller>.Instance?.playingCutscene == true ||
+            Singleton<Dreams>.Instance?.currentTransition?.isPlaying == true) return;
         var target = entry.Destination;
         var outside = entry.Entrance.StartsWith("outside:", StringComparison.Ordinal);
         if (!outside)
