@@ -135,13 +135,15 @@ internal static class PartyLocationAiPatch
 }
 
 // A multiplayer outcome can arrive while the prologue camera still points at
-// this room. Run the game's own early-exit routine before its target is gone.
-[HarmonyPatch(typeof(Dreams), nameof(Dreams.destroyDream))]
+// this room. The fade destroys it BEFORE destroyDream runs. Release the camera
+// while the manager is still alive, before the outcome starts its transition.
+[HarmonyPatch(typeof(Dreams), nameof(Dreams.initiateEndDreaming))]
 internal static class PartyPrologueCameraPatch
 {
     private static void Prefix(Dreams __instance)
     {
-        if (DarkwoodAdapterRuntime.Instance?.IsPartyLocation != true ||
+        var runtime = DarkwoodAdapterRuntime.Instance;
+        if (runtime == null || !runtime.IsPartyLocation || !runtime.AllowDreamExit ||
             __instance.preset == null || __instance.preset.name != "dream_tutorial_01") return;
         var controller = Singleton<Controller>.Instance;
         if (controller == null || !controller.playingCutscene || controller.currentCutsceneManager == null) return;
