@@ -732,59 +732,61 @@ public sealed partial class DarkwoodAdapterRuntime
         // PlayerInventoryState / ContainerStateReport / ContainerCommit 客户端不再发送。
         var selfPeer = clientSession.PeerId;
         var invRev = NextLocalInventoryRevision(selfPeer);
-        InventorySlotWire[] bp = null, hb = null;
-        bool invDirty = inventoryDirty; inventoryDirty = false;
-        if (invDirty)
+        // Quick transfer may notify only the source container. Capture the owner
+        // unconditionally so that its removal and the matching gain share one ACK.
+        PlayerInventoryStatePayload owner;
+        var containerPairs = new List<KeyValuePair<EntityId, InventorySlotWire[]>>();
+        try
         {
-            try { var st = DarkwoodWorldAuthorityService.CaptureLocalPlayerInventory(); bp = st.Backpack; hb = st.Hotbar; } catch (Exception) { bp = Array.Empty<InventorySlotWire>(); hb = Array.Empty<InventorySlotWire>(); }
-        }
-        // 容器 dirty：同事务内随玩家背包一起提交——每条容器记录自己 cache 的 baseRevision
-        KeyValuePair<EntityId, InventorySlotWire[]>[] containerPairs = null!;
-        lock (containerDirty)
-        {
-            if (containerDirty.Count > 0)
+            owner = DarkwoodWorldAuthorityService.CaptureLocalPlayerInventory();
+            if (owner.Backpack.Length == 0 || owner.Hotbar.Length == 0)
+                throw new InvalidOperationException("Player inventory is not ready");
+            lock (containerDirty)
             {
-                var list = new List<KeyValuePair<EntityId, InventorySlotWire[]>>(containerDirty.Count);
-                foreach (var cid in containerDirty.ToArray())
-                    if (replication.TryGetInventory(cid, out var ci))
-                    {
-                        try
-                        {
-                            var snap = DarkwoodWorldAuthorityService.CaptureInventorySnapshot(ci, cid);
-                            list.Add(new KeyValuePair<EntityId, InventorySlotWire[]>(cid, snap.Slots));
-                        }
-                        catch (Exception) { }
-                    }
-                containerDirty.Clear();
-                containerPairs = list.ToArray();
+                foreach (var cid in containerDirty)
+                {
+                    if (!replication.TryGetInventory(cid, out var ci) || ci == null || ci.slots == null)
+                        throw new InvalidOperationException($"Missing shared inventory {cid}");
+                    var snap = DarkwoodWorldAuthorityService.CaptureInventorySnapshot(ci, cid);
+                    containerPairs.Add(new KeyValuePair<EntityId, InventorySlotWire[]>(cid, snap.Slots));
+                }
             }
+        }
+        catch (Exception error)
+        {
+            nextDirtyReportAt = Time.unscaledTime + 0.4f;
+            log?.LogWarning($"[SYNC] inventory capture deferred: {error.Message}");
+            return;
         }
         try
         {
-            if (containerPairs != null && containerPairs.Length > 0)
+            if (containerPairs.Count > 0)
             {
                 // v0.9.2 P0-1/P0-6：客户端 baseRevision 来自 clientContainerRevisions（不再写死 0）
                 var tid = Guid.NewGuid();
-                var cms = new ContainerMutation[containerPairs.Length];
-                for (var i = 0; i < containerPairs.Length; i++)
+                var cms = new ContainerMutation[containerPairs.Count];
+                for (var i = 0; i < containerPairs.Count; i++)
                 {
                     var cid = containerPairs[i].Key;
                     uint baseRev = GetClientContainerRevision(cid);
                     if (baseRev == 0) baseRev = replication.GetContainerRevision(cid); // 兜底：客户端 cache 空时用 Host 真实 revision
                     if (baseRev == 0) baseRev = 1; // 世界初始：双方都未缓存时取 1（Host 那边 EnsureContainerRevision 也从 1 起）
                     cms[i] = new ContainerMutation(cid.Value, cid.IsPersistent, baseRev, containerPairs[i].Value ?? Array.Empty<InventorySlotWire>());
-                    log?.LogInfo($"[TX-BEGIN] peer={selfPeer} container=0x{cid.Value:X8} base={baseRev} type={(invDirty ? "player+container" : "container-only")}");
+                    log?.LogInfo($"[TX-BEGIN] peer={selfPeer} container=0x{cid.Value:X8} base={baseRev} type=player+container");
                 }
-                var tx = new InventoryTransactionCommitMessage(tid, selfPeer, invRev, bp ?? Array.Empty<InventorySlotWire>(), hb ?? Array.Empty<InventorySlotWire>(), cms);
+                var tx = new InventoryTransactionCommitMessage(tid, selfPeer, invRev, owner.Backpack, owner.Hotbar, cms);
                 clientSession.Send(ProtocolMessageType.InventoryTransactionCommit, ReplicationProtocolCodec.Encode(tx));
                 log?.LogInfo($"[TX-SEND] peer={selfPeer} tid={tid} playerRev={invRev} containers={cms.Length} → 客户端原子事务提交。");
             }
-            else if (invDirty)
+            else
             {
                 // v0.9.2 P0-7：纯 PlayerInventory → InventoryCommit（不涉及容器）
-                clientSession.Send(ProtocolMessageType.InventoryCommit, ReplicationProtocolCodec.Encode(new InventoryCommitMessage(selfPeer, invRev, bp ?? Array.Empty<InventorySlotWire>(), hb ?? Array.Empty<InventorySlotWire>())));
+                clientSession.Send(ProtocolMessageType.InventoryCommit, ReplicationProtocolCodec.Encode(new InventoryCommitMessage(selfPeer, invRev, owner.Backpack, owner.Hotbar)));
                 log?.LogInfo($"[INV-COMMIT] peer={selfPeer} rev={invRev} → 玩家背包 commit（无容器）。");
             }
+            inventoryDirty = false;
+            lock (containerDirty)
+                foreach (var pair in containerPairs) containerDirty.Remove(pair.Key);
         }
         catch (Exception error) { log?.LogWarning($"[SYNC] dirty 上报失败：{error.Message}"); }
         nextDirtyReportAt = Time.unscaledTime + 0.4f;

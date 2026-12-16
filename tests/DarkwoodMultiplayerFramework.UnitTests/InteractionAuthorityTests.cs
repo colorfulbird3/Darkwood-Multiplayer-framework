@@ -54,6 +54,25 @@ public class InteractionAuthorityTests
     }
 
     [Fact]
+    public void QuickTransferCannotRemoveAnItemWithoutTheMatchingPlayerSnapshot()
+    {
+        var empty = Array.Empty<InventorySlotWire>();
+        var bag = new[] { new InventorySlotWire("wood", 3, 1, 0, false) };
+        var bar = new InventorySlotWire[3];
+        var boxes = new[] { new ContainerMutation(42, true, 2, new InventorySlotWire[4]) };
+        InventoryTransactionCommitMessage Transfer(InventorySlotWire[] backpack, InventorySlotWire[] hotbar) =>
+            new InventoryTransactionCommitMessage(Guid.NewGuid(), 1, 5, backpack, hotbar, boxes);
+        Assert.False(Transfer(empty, empty).CanCommit(4));
+        Assert.False(Transfer(bag, empty).CanCommit(4));
+        Assert.False(Transfer(empty, bar).CanCommit(4));
+        var transfer = ReplicationProtocolCodec.DecodeInventoryTransactionCommit(
+            ReplicationProtocolCodec.Encode(Transfer(bag, bar)));
+        Assert.True(transfer.CanCommit(4));
+        Assert.False(transfer.CanCommit(5));
+        Assert.Equal(3, transfer.Backpack[0].Amount);
+    }
+
+    [Fact]
     public void InvalidNestedMutationCountFailsBeforeAllocation()
     {
         var tx = new InventoryTransactionCommitMessage(Guid.NewGuid(),1,1,Array.Empty<InventorySlotWire>(),

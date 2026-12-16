@@ -86,8 +86,8 @@ public sealed class DarkwoodGuestProfiles
             var path = Path.Combine(directory, HashToken(record.GuestKey) + ".profile");
             var staging = path + ".tmp";
             File.WriteAllBytes(staging, bytes);
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(staging, path);
+            if (File.Exists(path)) File.Replace(staging, path, null);
+            else File.Move(staging, path);
         }
         catch (Exception error) { log?.LogWarning("保存访客档案失败：" + error.Message); }
     }

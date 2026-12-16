@@ -301,8 +301,7 @@ public sealed partial class DarkwoodAdapterRuntime
             var bases = new List<(EntityId id, uint expected, uint current)>();
             var before = new List<InventoryStateMessage>();
             var after = new List<InventoryStateMessage>();
-            var hasOwner = msg.Backpack.Length != 0 || msg.Hotbar.Length != 0;
-            var valid = msg.TransactionId != Guid.Empty && (!hasOwner || msg.PlayerInventoryRevision > GetLastAcceptedPlayerRev(pid));
+            var valid = msg.CanCommit(GetLastAcceptedPlayerRev(pid));
             foreach (var cm in mutations)
             {
                 var id = new EntityId(cm.ContainerValue, cm.ContainerPersistent);
@@ -341,7 +340,6 @@ public sealed partial class DarkwoodAdapterRuntime
                     runtime.replication.CaptureAuthoritativeInventoryWithRevision(entry.id, entry.current);
                 }, () =>
                 {
-                    if (!hasOwner) return;
                     runtime.Players.RebuildInventoryFromSnapshot(pid, msg.Backpack, msg.Hotbar, msg.PlayerInventoryRevision);
                     lastAcceptedPlayerInventoryRevision[pid] = msg.PlayerInventoryRevision;
                 });
@@ -367,6 +365,9 @@ public sealed partial class DarkwoodAdapterRuntime
                 runtime.log?.LogWarning($"[TX-RECONCILE] peer={pid} tid={msg.TransactionId} containers={corrections.Length}");
                 return;
             }
+            // Persist the accepted owner before replying, including quick transfers
+            // followed immediately by disconnect. Temporary dream inventories opt out.
+            runtime.Players.PersistGuestProfile(pid);
             var replies = after.Select(s => ReplicationProtocolCodec.Encode(new ContainerCommitAckMessage(
                 msg.TransactionId, s.Value, s.Persistent, (uint)s.Revision))).ToArray();
             if (accepted.Count >= 512) accepted.Remove(accepted.Keys.First());

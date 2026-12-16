@@ -246,6 +246,10 @@ public readonly struct InventoryTransactionCommitMessage
     public InventoryTransactionCommitMessage(Guid transactionId, int playerId, int playerInventoryRevision, InventorySlotWire[] backpack, InventorySlotWire[] hotbar, ContainerMutation[] containerMutations)
     { TransactionId=transactionId; PlayerId=playerId; PlayerInventoryRevision=playerInventoryRevision; Backpack=backpack??Array.Empty<InventorySlotWire>(); Hotbar=hotbar??Array.Empty<InventorySlotWire>(); ContainerMutations=containerMutations??Array.Empty<ContainerMutation>(); }
     public Guid TransactionId {get;} public int PlayerId {get;} public int PlayerInventoryRevision {get;} public InventorySlotWire[] Backpack {get;} public InventorySlotWire[] Hotbar {get;} public ContainerMutation[] ContainerMutations {get;}
+
+    public bool CanCommit(int lastAcceptedRevision) =>
+        TransactionId != Guid.Empty && PlayerInventoryRevision > lastAcceptedRevision &&
+        Backpack?.Length > 0 && Hotbar?.Length > 0 && ContainerMutations?.Length > 0;
 }
 
 /// <summary>v0.9.2 P0-6：Host → 客户端整事务回滚（包含 PlayerInventory 权威快照 + 所有相关 Container 权威快照）。</summary>
