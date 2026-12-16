@@ -109,3 +109,27 @@ internal static class PartyLocationLightPatch
             Singleton<Dreams>.Instance?.dreaming == true;
     }
 }
+
+// Clients display the local dialogue but do not issue AI orders to the
+// host's actors. The vanilla location selector expects a live AI list, which
+// is empty for proxy characters in the village cellar.
+[HarmonyPatch(typeof(GameEvent), "fire", new[] { typeof(GameObject) })]
+internal static class PartyLocationAiPatch
+{
+    private static bool Prefix(GameEvent __instance, GameObject thisGO, ref IEnumerator __result)
+    {
+        if (__instance.type != GameEvent.Type.modifyCharacter ||
+            (__instance.characterModifyType != GameEvent.CharacterModify.behaviour &&
+             __instance.characterModifyType != GameEvent.CharacterModify.addActivity) ||
+            __instance.locationObjects == null || __instance.locationObjects.Count == 0 ||
+            __instance.targetGameObjects.Count != 0 || __instance.targetUniqueObjects.Count != 0 ||
+            thisGO == null) return true;
+        var runtime = DarkwoodAdapterRuntime.Instance;
+        if (runtime == null || !runtime.IsClient || !runtime.IsPartyLocation ||
+            !runtime.IsLocationObject(thisGO.transform)) return true;
+        __result = HostControlsActors();
+        return false;
+    }
+
+    private static IEnumerator HostControlsActors() { yield break; }
+}
