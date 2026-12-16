@@ -48,9 +48,23 @@ public sealed class DarkwoodPlayerService
         return record;
     }
 
+    private readonly HashSet<int> temporaryInventories = new();
+
+    internal void BeginDream(int peer)
+    {
+        if (temporaryInventories.Contains(peer)) return;
+        PersistGuestProfile(peer);
+        temporaryInventories.Add(peer);
+    }
+
+    internal void FinishDream(int peer)
+    {
+        if (temporaryInventories.Remove(peer)) PersistGuestProfile(peer);
+    }
+
     public void PersistGuestProfile(int peer)
     {
-        if (guestProfiles == null) return;
+        if (guestProfiles == null || temporaryInventories.Contains(peer)) return;
         if (!peerGuestKeys.TryGetValue(peer, out var key) || !peerGuestRecords.TryGetValue(peer, out var record) || !remoteInventories.TryGetValue(peer, out var shadow)) return;
         var position = remotePositions.TryGetValue(peer, out var pose) ? pose : new Vector3(record.X, record.Y, record.Z);
         var state = shadow.CaptureState();
@@ -141,6 +155,7 @@ public sealed class DarkwoodPlayerService
 
     public void OnPeerDisconnected(int peer)
     {
+        temporaryInventories.Remove(peer);
         remotePositions.Remove(peer);
         remoteInventories.Remove(peer);
         RemotePlayers.Remove(peer);
@@ -151,6 +166,7 @@ public sealed class DarkwoodPlayerService
 
     public void Reset()
     {
+        temporaryInventories.Clear();
         remotePositions.Clear();
         remoteInventories.Clear();
         peerGuestKeys.Clear();

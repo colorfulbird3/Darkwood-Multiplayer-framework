@@ -139,7 +139,26 @@ public sealed class DarkwoodRemotePlayers
     private static void Sanitize(GameObject go){foreach(var c in go.GetComponentsInChildren<Collider>(true))c.enabled=false;foreach(var r in go.GetComponentsInChildren<Rigidbody>(true)){r.isKinematic=true;r.detectCollisions=false;}foreach(var a in go.GetComponentsInChildren<AudioSource>(true))a.enabled=false;foreach(var l in go.GetComponentsInChildren<Light>(true))l.enabled=false;foreach(var behaviour in go.GetComponentsInChildren<MonoBehaviour>(true))behaviour.enabled=behaviour.GetType().Name.StartsWith("tk2d",StringComparison.Ordinal);foreach(var renderer in go.GetComponentsInChildren<Renderer>(true))renderer.enabled=!IsExcludedVisual(renderer.gameObject);}
     private static void CopyRendererState(GameObject source,GameObject clone){var from=source.GetComponentsInChildren<Renderer>(true);var to=clone.GetComponentsInChildren<Renderer>(true);for(var i=0;i<Math.Min(from.Length,to.Length);i++){if(IsExcludedVisual(from[i].gameObject)||IsExcludedVisual(to[i].gameObject)){to[i].enabled=false;continue;}to[i].sharedMaterials=from[i].sharedMaterials;to[i].sortingLayerID=from[i].sortingLayerID;to[i].sortingOrder=from[i].sortingOrder;var properties=new MaterialPropertyBlock();from[i].GetPropertyBlock(properties);to[i].SetPropertyBlock(properties);to[i].enabled=from[i].enabled;}}
     private static bool IsExcludedVisual(GameObject go){var value=go.name.ToLowerInvariant();return value.Contains("shadow")||value.Contains("mask")||value.Contains("dark")||value.Contains("light")||value.Contains("fog")||value.Contains("effect")||value.Contains("glow")||value.Contains("flash")||value.Contains("aim");}
-    private static void ApplyClip(tk2dSpriteAnimator? animator,string clip,int frame){if(animator==null||string.IsNullOrEmpty(clip))return;try{frame=Math.Max(0,frame);if(animator.CurrentClip==null||animator.CurrentClip.name!=clip)animator.PlayFromFrame(clip,frame);animator.SetFrame(frame,false);animator.Stop();}catch{}}
+    private static void ApplyClip(tk2dSpriteAnimator? animator, string clip, int frame)
+    {
+        if (animator == null || string.IsNullOrEmpty(clip)) return;
+        var library = animator.Library;
+        var animation = library != null ? library.GetClipByName(clip) : null;
+        if (animation == null && Player.Instance != null && Player.Instance.torsoAnimator != null &&
+            animator.gameObject.name == "Torso")
+        {
+            // The game can switch the local library after creating a remote avatar,
+            // for example when getting up in the home dream.
+            var current = Player.Instance.torsoAnimator.Library;
+            animation = current != null ? current.GetClipByName(clip) : null;
+            if (animation != null) animator.Library = current;
+        }
+        if (animation == null || animation.frames == null || animation.frames.Length == 0) return;
+        frame = Mathf.Clamp(frame, 0, animation.frames.Length - 1);
+        if (animator.CurrentClip != animation) animator.PlayFromFrame(clip, frame);
+        animator.SetFrame(frame, false);
+        animator.Stop();
+    }
     private static void SetLayerRecursive(GameObject go,int layer){go.layer=layer;foreach(Transform child in go.transform)SetLayerRecursive(child.gameObject,layer);}
     private static Vector3 DivideScale(Vector3 value,Vector3 divisor)=>new Vector3(Mathf.Abs(divisor.x)>.0001f?value.x/divisor.x:value.x,Mathf.Abs(divisor.y)>.0001f?value.y/divisor.y:value.y,Mathf.Abs(divisor.z)>.0001f?value.z/divisor.z:value.z);
 }

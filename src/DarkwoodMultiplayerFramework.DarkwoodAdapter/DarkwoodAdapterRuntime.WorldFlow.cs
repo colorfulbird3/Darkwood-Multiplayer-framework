@@ -104,9 +104,13 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void SendInitialFlow(int peer)
     {
+        PublishEntry();
         var dreams = Singleton<Dreams>.Instance;
         if (dreams != null && dreams.dreaming && dreams.preset != null)
+        {
+            Players.BeginDream(peer);
             SendFlow(peer, DreamCommand.Enter, dreams.preset.name);
+        }
         else SendFlow(peer);
     }
 
@@ -114,7 +118,11 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         if (!IsHost || registryDirty || !hostRegistryStable || dreams == null || dreams.preset == null) return;
         var name = dreams.preset.name;
-        if (command == DreamCommand.Enter) endingPreset = string.Empty;
+        if (command == DreamCommand.Enter)
+        {
+            endingPreset = string.Empty;
+            if (name == startingDream) return; // already started together by InstanceState
+        }
         if (command == DreamCommand.Exit)
         {
             if (!dreams.dreaming || endingPreset == name) return;
@@ -133,6 +141,7 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void TickWorldFlow()
     {
+        TickEntry();
         if (IsHost)
         {
             TickFlowTrial();
@@ -146,13 +155,16 @@ public sealed partial class DarkwoodAdapterRuntime
             ReleaseFlowPause();
             return;
         }
-        if (flow.Paused)
+        // A local dream cinematic can own the pause. Its exit must still run,
+        // otherwise both the cinematic and its unpause wait on each other.
+        bool leavingDream = flow.Count > 0 && flow.Peek().Command == DreamCommand.Exit;
+        if (flow.Paused && !leavingDream)
         {
             if (!global::Core.Paused) { global::Core.pause(); ownsPause = true; log?.LogInfo("[FLOW] applied pause"); }
             return;
         }
         ReleaseFlowPause();
-        if (flow.Count == 0 || global::Core.Paused || !HostWorldLoaded) return;
+        if (flow.Count == 0 || (global::Core.Paused && !leavingDream) || !HostWorldLoaded) return;
         var m = flow.Peek();
         dreamElapsed += Time.unscaledDeltaTime;
         if (dreamElapsed > 120f) throw new TimeoutException("Dream transition exceeded 120 seconds");
@@ -167,7 +179,9 @@ public sealed partial class DarkwoodAdapterRuntime
                 if (startedDreamCommand == m.Sequence || dreams.dreamPrepared || dreams.switchingDream) return;
                 if (dreams.getPreset(m.Preset) == null) throw new InvalidDataException("Missing dream preset");
                 startedDreamCommand = m.Sequence;
-                dreams.StartCoroutine(dreams.prepareDream(m.Preset, 0));
+                replayEntry = true;
+                try { dreams.StartCoroutine(dreams.prepareDream(m.Preset, 0)); }
+                finally { replayEntry = false; }
                 return;
             }
         }
@@ -206,6 +220,7 @@ public sealed partial class DarkwoodAdapterRuntime
         trialDrop = 0;
         if (testStep == 2) { global::Core.unpause(); testStep = 4; }
         ReleaseFlowPause();
+        ResetEntry(true);
         flow.Reset(); flowSequence.Clear(); chapterPeers.Clear();
         hostPause = applyingDreamExit = forceChapterSave = false;
         dreamElapsed = menuReadySince = 0;
@@ -215,6 +230,7 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void BeginChapterChange(string scene)
     {
+        ResetEntry(true);
         foreach (var peer in readyPeers.ToArray())
         {
             Players.PersistGuestProfile(peer);
@@ -302,4 +318,5 @@ internal static class HostDreamOutcomePatch
 internal static class HostDreamExitPatch
 {
     private static void Prefix(Dreams __instance) => DarkwoodAdapterRuntime.Instance?.SendDream(__instance, DreamCommand.Exit);
+    private static void Postfix(Dreams __instance) => DarkwoodAdapterRuntime.Instance?.FinishLocalDream(__instance);
 }

@@ -81,6 +81,8 @@ public sealed partial class DarkwoodAdapterRuntime
         commitHandlers?.ReleasePeer(connectionId);
         Players.PersistGuestProfile(connectionId);
         readyPeers.Remove(connectionId);
+        loadedLocations.Remove(connectionId);
+        if (entry.Waiting) ResetEntry(false);
         Combat.OnPeerDisconnected(connectionId); // 血量/倒地/攻击/营救清理归战斗服务
         outgoing.Remove(connectionId);ReleaseJoin(connectionId);RuntimeEntities.ReleasePeer(connectionId);SaveState.OnPeerDisconnected(connectionId);Players.OnPeerDisconnected(connectionId); // 远端状态清理归玩家服务
     }

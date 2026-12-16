@@ -226,7 +226,7 @@ public sealed class DarkwoodEntityReplication
             {
                 stats.Received++;DeltaReceived++;KindReceived[s.Kind]++;
                 var id=new EntityId(s.Value,s.Persistent);
-                if(!entities.TryGetValue(id,out var component)){stats.RecordMissing(DescribeMissing(id,s),s.Kind);DeltaMissing++;KindMissing[s.Kind]++;continue;}
+                if(!entities.TryGetValue(id,out var component)||IsStale(component)){stats.RecordMissing(DescribeMissing(id,s),s.Kind);DeltaMissing++;KindMissing[s.Kind]++;continue;}
                 if(last.TryGetValue(id,out var old)&&s.Revision<old.Revision){stats.Stale++;continue;}
                 try
                 {
@@ -276,7 +276,7 @@ public sealed class DarkwoodEntityReplication
     public int LastDeltaSentCount {get;private set;}
     public void ResetDeltaDiagnostics(){DeltaReceived=0;DeltaApplied=0;DeltaMissing=0;}
     private readonly Dictionary<EntityId,EntityBindingEntryWire> descriptorByEntity=new Dictionary<EntityId,EntityBindingEntryWire>();
-    public void Interpolate(float factor){foreach(var pair in targets){if(!entities.TryGetValue(pair.Key,out var c)||!(c is Character))continue;var s=pair.Value;c.transform.position=Vector3.Lerp(c.transform.position,new Vector3(s.X,s.Y,s.Z),Mathf.Clamp01(factor));c.transform.rotation=Quaternion.Slerp(c.transform.rotation,new Quaternion(s.Qx,s.Qy,s.Qz,s.Qw),Mathf.Clamp01(factor));}}
+    public void Interpolate(float factor){foreach(var pair in targets){if(!entities.TryGetValue(pair.Key,out var c)||c==null||!(c is Character))continue;var s=pair.Value;c.transform.position=Vector3.Lerp(c.transform.position,new Vector3(s.X,s.Y,s.Z),Mathf.Clamp01(factor));c.transform.rotation=Quaternion.Slerp(c.transform.rotation,new Quaternion(s.Qx,s.Qy,s.Qz,s.Qw),Mathf.Clamp01(factor));}}
     internal int DiscardSimulationOnQuit()
     {
         // Unity may have disposed AstarPath already. Re-enabling AIPath here starts

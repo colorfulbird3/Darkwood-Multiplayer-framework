@@ -86,6 +86,15 @@ public sealed class DarkwoodEntityScanner
         }
         return new EntityId(Fnv1a(signature), true);
     }
+    // A location generated after the join snapshot has no shared save UID yet.
+    // Scope each component to the prefab hierarchy, independent of Unity instance ids.
+    internal static EntityId InstanceId(string name, Transform location, Component c)
+    {
+        var key = "instance|" + name + "|" + RelativePath(location, c.transform) +
+            "|" + c.GetType().Name + "|" + ComponentOrdinal(c).ToString(CultureInfo.InvariantCulture);
+        return new EntityId(Fnv1a(key), true);
+    }
+
     private static string RelativePath(Transform root, Transform target) { var parts = new List<string>(); for (Transform? t = target; t != null && t != root; t = t.parent) parts.Add(IndexedName(t)); parts.Reverse(); return parts.Count == 0 ? "." : string.Join("/", parts.ToArray()); }
     private static string HierarchyPath(Transform target) { var parts = new List<string>(); for (Transform? t = target; t != null; t = t.parent) parts.Add(IndexedName(t)); parts.Reverse(); return string.Join("/", parts.ToArray()); }
     private static string IndexedName(Transform target)

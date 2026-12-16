@@ -191,13 +191,13 @@ internal static class DarkwoodLocationDiscoverHook
 internal static class DarkwoodOutsideEnterHook
 {
     private static MethodBase TargetMethod() => AccessTools.Method(typeof(global::OutsideLocations), "prepareLocation", new[] { typeof(string), typeof(Transform) });
-    private static void Postfix(string locationName)
+    private static void Postfix(string locationName, bool __runOriginal)
     {
-        if (!DarkwoodAdapterRuntime.IsHostStoryReady()) return;
+        if (!__runOriginal || !DarkwoodAdapterRuntime.IsHostStoryReady() || DarkwoodAdapterRuntime.Instance?.ReplayingEntry == true) return;
         try
         {
             var dreams = Singleton<global::Dreams>.Instance;
-            if (dreams != null && dreams.dreamPrepared) return; // 梦境单人行，复用同一传送钩子——排除
+            if (dreams != null && dreams.dreamPrepared) return; // Dream entries have a separate flow command.
             if (!string.IsNullOrEmpty(locationName))
                 DarkwoodAdapterRuntime.Instance?.BroadcastPresentation(PresentationKinds.OutsideLocationEntered, locationName, string.Empty);
         }

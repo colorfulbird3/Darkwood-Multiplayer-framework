@@ -145,6 +145,9 @@ public sealed class DarkwoodRuntimeEntityService
         var seenDropped = new HashSet<Inventory>();
         foreach (var component in runtime.scanner.ScanScene())
         {
+            // The game already creates both copies of a location's baked loot.
+            // Wait for the location bindings instead of spawning a duplicate mirror.
+            if ((component is Inventory || component is Character) && runtime.IsLocationObject(component)) continue;
             if (component is Inventory inventory && inventory.invType == Inventory.InvType.deathDrop)
             {
                 if (runtime.replication.TryGetId(inventory, out _)) continue; // 持久注册表内的存档对象

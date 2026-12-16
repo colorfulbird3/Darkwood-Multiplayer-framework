@@ -547,10 +547,15 @@ public sealed partial class DarkwoodAdapterRuntime
         private readonly DarkwoodAdapterRuntime runtime;
         public HostRescueHandlers(DarkwoodAdapterRuntime runtime) => this.runtime = runtime;
 
-        public bool Handles(ProtocolMessageType type) => type == ProtocolMessageType.RescueRequest;
+        public bool Handles(ProtocolMessageType type) => type == ProtocolMessageType.RescueRequest || type == ProtocolMessageType.InstanceVote;
 
         public void Handle(PeerContext peer, ProtocolEnvelope envelope)
         {
+            if (envelope.MessageType == ProtocolMessageType.InstanceVote)
+            {
+                runtime.AcceptEntryVote(peer.PeerId, InstanceMessage.Decode(envelope.Payload));
+                return;
+            }
             var rescue = ReplicationProtocolCodec.DecodeRescueRequest(envelope.Payload);
             if (rescue.PlayerId != peer.PeerId) throw new InvalidDataException("Rescue request player id mismatch.");
             runtime.Combat.HandleRescueIntent(peer.PeerId, rescue.Cancel);
@@ -835,7 +840,7 @@ public sealed partial class DarkwoodAdapterRuntime
         public ClientLifecycleHandlers(DarkwoodAdapterRuntime runtime) => this.runtime = runtime;
 
         public bool Handles(ProtocolMessageType type) =>
-            type == ProtocolMessageType.WorldFlow || type == ProtocolMessageType.SceneChange || type == ProtocolMessageType.ActionResult ||
+            type == ProtocolMessageType.InstanceState || type == ProtocolMessageType.WorldFlow || type == ProtocolMessageType.SceneChange || type == ProtocolMessageType.ActionResult ||
             type == ProtocolMessageType.ActionRejected || type == ProtocolMessageType.RescueProgress ||
             type == ProtocolMessageType.AllDowned || type == ProtocolMessageType.GuestProfile ||
             type == ProtocolMessageType.Ready || type == ProtocolMessageType.Error ||
@@ -845,6 +850,9 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             switch (envelope.MessageType)
             {
+                case ProtocolMessageType.InstanceState:
+                    runtime.ReceiveEntry(InstanceMessage.Decode(envelope.Payload));
+                    break;
                 case ProtocolMessageType.WorldFlow:
                     runtime.AcceptFlow(WorldFlowCodec.Decode(envelope.Payload));
                     break;

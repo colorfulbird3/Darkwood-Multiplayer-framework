@@ -80,7 +80,7 @@ public sealed class DarkwoodCombatService
         return down ? PlayerPoseFlags.Downed : (byte)(flags & ~PlayerPoseFlags.Downed);
     }
 
-    private bool IsDown(int id) => id == 0 ? hostDownedLocal : peerDowned.TryGetValue(id, out var down) && down;
+    internal bool IsDown(int id) => id == 0 ? hostDownedLocal : peerDowned.TryGetValue(id, out var down) && down;
 
     private void DownGuest(int peer)
     {
