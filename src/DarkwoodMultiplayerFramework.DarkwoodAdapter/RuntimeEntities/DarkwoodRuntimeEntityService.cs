@@ -150,7 +150,9 @@ public sealed class DarkwoodRuntimeEntityService
             if ((component is Inventory || component is Character) && runtime.IsLocationObject(component)) continue;
             if (component is Inventory inventory && inventory.invType == Inventory.InvType.deathDrop)
             {
-                if (runtime.replication.TryGetId(inventory, out _)) continue; // 持久注册表内的存档对象
+                // Disabled drop slots under a newly spawned NPC are not independent
+                // prefabs. They become eligible when the game actually exposes them.
+                if (!inventory.gameObject.activeInHierarchy || runtime.replication.TryGetId(inventory, out _)) continue;
                 seen.Add(inventory);
                 if (hostInventories.ContainsKey(inventory)) continue;
                 byte[] initialState;
@@ -445,11 +447,28 @@ public sealed class DarkwoodRuntimeEntityService
             (enemy ? !clientEnemyMirrors.Values.Contains(t.GetComponent<Character>()) :
                 !clientInventoryMirrors.Values.Contains(t))).Take(2).ToArray();
         if (matches.Length == 1) return matches[0].gameObject;
+        // The morning trader belongs to a hideout, not the generic character
+        // folder. Reuse the game's reference when both sides reach morning.
+        bool trader = enemy && (key == "NightTrader" || key == "TheThree");
+        if (trader)
+        {
+            var chapter = key == "NightTrader" ? 1 : 2;
+            var locations = UnityEngine.Object.FindObjectsOfType<Location>()
+                .Where(x => x.chapterId == chapter && x.traderPosition != null &&
+                    SameTraderMarker(x.traderPosition.transform.position, position)).Take(2).ToArray();
+            if (locations.Length == 1)
+            {
+                var npc = locations[0].spawnTrader();
+                if (npc != null && npc.name.Replace("(Clone)", "") == key) return npc.gameObject;
+            }
+        }
         // Vanilla spawns characters from Prefabs/Characters, whereas the host
         // scanner reports just the instantiated name.
         var prefab = Resources.Load<GameObject>("Prefabs/" + key);
         if (prefab == null && key.IndexOf('/') < 0)
             prefab = Resources.Load<GameObject>("Prefabs/Characters/" + key);
+        if (prefab == null && trader)
+            prefab = Resources.Load<GameObject>("Prefabs/Characters/NPC/" + key);
         if (prefab == null || (enemy && prefab.GetComponent<Character>() == null) ||
             (!enemy && prefab.GetComponent<Inventory>() == null)) return null;
         var go = global::Core.AddPrefab(prefab, position, new Quaternion(spawn.Qx, spawn.Qy, spawn.Qz, spawn.Qw),
@@ -458,6 +477,11 @@ public sealed class DarkwoodRuntimeEntityService
             World.CharacterProxyStateStore.Enter(character);
         return go;
     }
+
+    // The game moves the NPC to the floor after spawning. Its marker keeps
+    // the original elevation, so compare only the horizontal coordinates.
+    private static bool SameTraderMarker(Vector3 marker, Vector3 position) =>
+        Mathf.Abs(marker.x - position.x) < 0.1f && Mathf.Abs(marker.z - position.z) < 0.1f;
 
     private void SpawnLootContainerMirror(RuntimeEntitySpawnMessage spawn)
     {
