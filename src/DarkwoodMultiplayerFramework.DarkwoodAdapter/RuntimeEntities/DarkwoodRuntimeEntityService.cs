@@ -447,6 +447,17 @@ public sealed class DarkwoodRuntimeEntityService
             (enemy ? !clientEnemyMirrors.Values.Contains(t.GetComponent<Character>()) :
                 !clientInventoryMirrors.Values.Contains(t))).Take(2).ToArray();
         if (matches.Length == 1) return matches[0].gameObject;
+        if (!enemy && (key == "DeathInventory" || key == "DeathInventoryChapter2"))
+        {
+            // NPC inventories are children of the character. They have no
+            // standalone prefab and their local elevation may still be settling.
+            var children = clientEnemyMirrors.Values.Where(c => c != null)
+                .SelectMany(c => c.GetComponentsInChildren<Inventory>(true))
+                .Where(i => i.name == key && i.invType == Inventory.InvType.deathDrop &&
+                    SameHorizontalPosition(i.transform.position, position) &&
+                    !runtime.replication.TryGetId(i, out _)).Take(2).ToArray();
+            if (children.Length == 1) return children[0].gameObject;
+        }
         // The morning trader belongs to a hideout, not the generic character
         // folder. Reuse the game's reference when both sides reach morning.
         bool trader = enemy && (key == "NightTrader" || key == "TheThree");
@@ -455,11 +466,14 @@ public sealed class DarkwoodRuntimeEntityService
             var chapter = key == "NightTrader" ? 1 : 2;
             var locations = UnityEngine.Object.FindObjectsOfType<Location>()
                 .Where(x => x.chapterId == chapter && x.traderPosition != null &&
-                    SameTraderMarker(x.traderPosition.transform.position, position)).Take(2).ToArray();
+                    SameHorizontalPosition(x.traderPosition.transform.position, position)).Take(2).ToArray();
             if (locations.Length == 1)
             {
+                // NPC.name is the dialogue key and hides Unity's object name.
+                // Once the hideout owns a trader, never create a second copy.
                 var npc = locations[0].spawnTrader();
-                if (npc != null && npc.name.Replace("(Clone)", "") == key) return npc.gameObject;
+                if (npc != null) return npc.gameObject;
+                if (locations[0].trader != null) return null;
             }
         }
         // Vanilla spawns characters from Prefabs/Characters, whereas the host
@@ -480,7 +494,7 @@ public sealed class DarkwoodRuntimeEntityService
 
     // The game moves the NPC to the floor after spawning. Its marker keeps
     // the original elevation, so compare only the horizontal coordinates.
-    private static bool SameTraderMarker(Vector3 marker, Vector3 position) =>
+    private static bool SameHorizontalPosition(Vector3 marker, Vector3 position) =>
         Mathf.Abs(marker.x - position.x) < 0.1f && Mathf.Abs(marker.z - position.z) < 0.1f;
 
     private void SpawnLootContainerMirror(RuntimeEntitySpawnMessage spawn)
@@ -498,7 +512,7 @@ public sealed class DarkwoodRuntimeEntityService
                 for (var i = 0; i < slots.Length; i++) { var s = state.Slots[i]; slots[i] = new DarkwoodInventorySlot { Type = s.Type, Amount = s.Amount, Durability = s.Durability, Quality = s.Quality, Recipe = s.Recipe }; }
                 DarkwoodInventoryAdapter.Apply(inventory, slots);
             }
-            if (go.GetComponent<Character>() == null)
+            if (go.GetComponentInParent<Character>() == null)
                 foreach (var col in go.GetComponentsInChildren<Collider>(true)) col.enabled = false;
             runtime.replication.RegisterBinding(new WorldEntityBinding{Id=new EntityId(spawn.RuntimeEntityId,false),Root=go,Primary=inventory,Inventory=inventory,Item=go.GetComponentInChildren<Item>(),Kind=WorldEntityKind.LootContainer});
             clientInventoryMirrors[spawn.RuntimeEntityId] = go.transform;

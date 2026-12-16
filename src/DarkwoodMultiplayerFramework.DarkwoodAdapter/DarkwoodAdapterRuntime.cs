@@ -524,6 +524,10 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             if (RuntimeEntities.IsKnownDroppedMirror(inv)) continue;
             if (replication.TryGetId(inv, out _)) continue;
             if (pending.Contains(inv)) continue;
+            // An NPC's own inventory may be waiting for its separate network ID.
+            // Deleting it would also break the NPC's vanilla loot references.
+            if (inv.invType == Inventory.InvType.deathDrop && inv.GetComponentInParent<NPC>() is NPC npc &&
+                (npc.deathInventory == inv || npc.deathInventoryChapter2 == inv)) continue;
             ghosts.Add(inv);
         }
         if (ghosts.Count == 0) return;
