@@ -156,7 +156,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if (session)
         {
             loadedLocations.Clear();
-            boundLocation = null;
+            pendingLocation = boundLocation = null;
             replayEntry = false;
             startingDream = startingOutside = "";
             clientRound = 1;

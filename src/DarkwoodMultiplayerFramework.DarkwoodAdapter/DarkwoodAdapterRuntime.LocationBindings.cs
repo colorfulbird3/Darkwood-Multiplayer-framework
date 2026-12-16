@@ -9,7 +9,8 @@ namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 public sealed partial class DarkwoodAdapterRuntime
 {
     private readonly Dictionary<int,string> loadedLocations = new();
-    private Location? boundLocation;
+    private Location? boundLocation, pendingLocation;
+    private int bindAfterFrame;
 
     internal bool IsLocationObject(Component component)
     {
@@ -29,10 +30,19 @@ public sealed partial class DarkwoodAdapterRuntime
         if (string.IsNullOrEmpty(name))
         {
             if (boundLocation != null) loadedLocations.Clear();
-            boundLocation = null;
+            pendingLocation = boundLocation = null;
             return;
         }
         if (!outside.spawnedLocations.TryGetValue(name, out var loc) || loc == null || loc == boundLocation) return;
+        // The village spawns its animals in Start, after the location has
+        // announced loading=false. Bind only once those children have started.
+        if (pendingLocation != loc)
+        {
+            pendingLocation = loc;
+            bindAfterFrame = Time.frameCount + 4;
+            return;
+        }
+        if (Time.frameCount < bindAfterFrame) return;
         // Do not publish the first authoritative contents until clients can resolve them.
         if (IsHost && readyPeers.Any(id => !loadedLocations.TryGetValue(id, out var current) || current != name)) return;
         var props = 0;
@@ -48,7 +58,14 @@ public sealed partial class DarkwoodAdapterRuntime
                 replication.UnregisterRuntimeEntity(id);
             }
             replication.RegisterBinding(WorldEntityBinding.FromComponent(id, c));
-            if (c is Inventory inv && DarkwoodEntityStateAdapter.IsShared(inv)) containers++;
+            if (c is Inventory inv && DarkwoodEntityStateAdapter.IsShared(inv))
+            {
+                containers++;
+                // Send the initial contents before the first interaction, without
+                // waiting for the next periodic delta or advancing unrelated slots.
+                if (IsHost && inv.slots != null)
+                    BroadcastInventory(replication.CaptureAuthoritativeInventory(id));
+            }
             else props++;
         }
         boundLocation = loc;
