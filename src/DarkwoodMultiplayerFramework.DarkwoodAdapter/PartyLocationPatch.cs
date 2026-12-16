@@ -151,3 +151,22 @@ internal static class PartyPrologueCameraPatch
         DarkwoodAdapterRuntime.LogMessage("[INSTANCE] released prologue cutscene before unloading tutorial");
     }
 }
+
+// The vanilla timer can outlive its scene. A delayed fade must still run for
+// the next chapter, but it must not advance a destroyed cutscene manager.
+[HarmonyPatch(typeof(DreamTransition), "onFadedIn")]
+internal static class PartyCutsceneCallbackPatch
+{
+    private static void Prefix(DreamTransition __instance)
+    {
+        if (__instance.onFadedInDelegate == null || DarkwoodAdapterRuntime.Instance?.IsPartyLocation != true) return;
+        foreach (TransitionDelegate callback in __instance.onFadedInDelegate.GetInvocationList())
+        {
+            if (callback.Target is CutsceneManager owner && (owner == null || owner.disabled))
+            {
+                __instance.onFadedInDelegate -= callback;
+                DarkwoodAdapterRuntime.LogMessage("[INSTANCE] detached expired cutscene callback");
+            }
+        }
+    }
+}
