@@ -24,7 +24,7 @@ public sealed partial class DarkwoodAdapterRuntime
     private ClientJoinCatchUp? clientCatchUp;
     private float nextJoinPrune;
     private readonly Dictionary<int, float> pendingSavePeers = new();
-    private readonly Dictionary<int, SaveJoinWindow> saveWindows = new();
+    private readonly Dictionary<int, (SaveJoinWindow Events, EntityBindingEntryWire[] Bindings)> saveWindows = new();
 
     public long CurrentWorldRevision => WorldRevisions.Current;
     public int CurrentWorldEpoch => worldEpoch;
@@ -53,7 +53,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if (Time.unscaledTime < nextJoinPrune) return;
         nextJoinPrune = Time.unscaledTime + 1f;
         foreach (var pair in saveWindows.ToArray())
-            if (pair.Value.Expired(Time.unscaledTime)) AbortJoin(pair.Key, "save window expired");
+            if (pair.Value.Events.Expired(Time.unscaledTime)) AbortJoin(pair.Key, "save window expired");
         foreach (var pair in pendingSavePeers.ToArray())
         {
             if (Time.unscaledTime - pair.Value >= JoinCatchUpBuffer.DefaultTimeoutSeconds)
@@ -105,7 +105,7 @@ public sealed partial class DarkwoodAdapterRuntime
             start.BaseServerTick, revision, start.CreatedAt);
         joinStates[peer] = new HostJoinCatchUp(JoinCatchUp, context);
         if (!saveWindows.TryGetValue(peer, out var window)) throw new InvalidDataException("Missing save window");
-        var replayed = window.Replay(worldEpoch, Time.unscaledTime, (kind, payload) =>
+        var replayed = window.Events.Replay(worldEpoch, Time.unscaledTime, (kind, payload) =>
         {
             var next = WorldRevisions.Next(worldEpoch);
             if (!JoinCatchUp.RecordOrdered(peer, kind, next, next, payload, Time.unscaledTime))
@@ -122,7 +122,7 @@ public sealed partial class DarkwoodAdapterRuntime
         var isEvent = SaveJoinWindow.IsStory(kind);
         if (isEvent)
             foreach (var pair in saveWindows.ToArray())
-                if (!pair.Value.Append(kind, payload, Time.unscaledTime)) AbortJoin(pair.Key, "save window overflow");
+                if (!pair.Value.Events.Append(kind, payload, Time.unscaledTime)) AbortJoin(pair.Key, "save window overflow");
         if (!HasCatchingUpPeers) return;
         var revision = WorldRevisions.Next(worldEpoch);
         foreach (var state in joinStates.Values)

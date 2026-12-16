@@ -192,9 +192,6 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     /// <summary>权威注册表代际：主机每次重建递增；客户端按代际决定是否清空旧映射重绑。</summary>
     private int registryGeneration;
     /// <summary>主机权威描述符清单（构建 BindingManifest 用，World Stable 后一次生成）。</summary>
-    private EntityBindingEntryWire[] authoritativeDescriptors = Array.Empty<EntityBindingEntryWire>();
-    private byte[] bindingManifestBytes = Array.Empty<byte>();
-    private Guid bindingTransferId;
     private Coroutine? hostRegistryStabilizer;
     /// <summary>主机 World Stable 是否已达成（StabilizeHostRegistry 提交权威注册表后才为 true）。</summary>
     private bool hostRegistryStable;
@@ -486,7 +483,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             try { PrepareSave(peer); }
             catch (Exception error) { AbortJoin(peer, error.Message); }
         }
-        log?.LogInfo($"主机权威注册表已稳定并提交：第 {registryGeneration} 代，{registry.Count} 实体，{authoritativeDescriptors.Length} 描述符，指纹 {previousFingerprint}，场景 {CurrentScene}。");
+        log?.LogInfo($"主机权威注册表已稳定并提交：第 {registryGeneration} 代，{registry.Count} 实体，指纹 {previousFingerprint}，场景 {CurrentScene}。");
         // 稳定器就绪前挂起的快照请求现在补发（Manifest → Snapshot → Ready）
         foreach (var request in SaveState.DrainPendingSnapshotRequests())
             if (hostSession != null) PrepareSnapshot(request.Key, request.Value);
@@ -755,11 +752,8 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         replication.Rebuild(pairs);
         registryGeneration++;
         ResetJoinEpoch(registryGeneration); // Phase 4B：新注册表代 = 新 WorldEpoch，旧 JoinContext 全部失效
-        authoritativeDescriptors = scanner.BuildAuthoritativeDescriptors(pairs);
-        bindingManifestBytes = ReplicationProtocolCodec.Encode(authoritativeDescriptors);
-        bindingTransferId = Guid.NewGuid();
         RegistryDigest = next.ComputeDigest();
         registryDirty = false;
-        log?.LogInfo($"实体注册表已就绪（第 {registryGeneration} 代）：{next.Count} 个实体，{collisions} 个 ID 冲突，描述符 {authoritativeDescriptors.Length} 个，摘要 {RegistryDigest}，场景 {CurrentScene}。");
+        log?.LogInfo($"实体注册表已就绪（第 {registryGeneration} 代）：{next.Count} 个实体，{collisions} 个 ID 冲突，摘要 {RegistryDigest}，场景 {CurrentScene}。");
     }
 }

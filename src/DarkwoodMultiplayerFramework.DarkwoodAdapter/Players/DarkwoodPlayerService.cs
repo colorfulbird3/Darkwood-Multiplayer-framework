@@ -38,7 +38,10 @@ public sealed class DarkwoodPlayerService
         var record = new GuestProfileRecord(key, day, 1, 0f, 0f, 0f, Array.Empty<InventorySlotWire>(), Array.Empty<InventorySlotWire>(), DateTime.UtcNow.Ticks);
         spawn = hostPosition;
         if (guestProfiles != null) record = guestProfiles.Resolve(runtime.HostSaveToken(), key, day, hostPosition, out spawn);
-        spawn = runtime.DefaultSpawnPoint(); // 客户端始终在游戏默认出生点出生
+        // A guest loading a save inside a room must not be moved back to the
+        // chapter spawn while the game still regards the room as active.
+        spawn = Singleton<OutsideLocations>.Instance?.playerInOutsideLocation == true
+            ? hostPosition : runtime.DefaultSpawnPoint();
         var shadow = DarkwoodPlayerInventoryShadow.FromRecord(record, message => runtime.log?.LogWarning(message));
         if (record.JoinCount == 1) shadow.AddStarterKit(guestProfiles?.KitForDay(day), message => runtime.log?.LogWarning(message));
         remoteInventories[peer] = shadow;

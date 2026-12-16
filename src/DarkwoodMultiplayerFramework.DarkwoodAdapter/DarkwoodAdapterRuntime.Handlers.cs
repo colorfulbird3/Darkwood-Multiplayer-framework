@@ -59,7 +59,7 @@ public sealed partial class DarkwoodAdapterRuntime
                 if (!runtime.SaveState.TryGetSentSave(peer.PeerId, out var expected) || expected != applied.TransferId)
                     throw new InvalidDataException("Save acknowledgement does not match active transfer.");
                 if (!runtime.saveWindows.TryGetValue(peer.PeerId, out var window)) throw new InvalidDataException("Unknown save window");
-                window.Acknowledge(applied.TransferId);
+                window.Events.Acknowledge(applied.TransferId);
                 runtime.log?.LogInfo($"Peer {peer.PeerId} installed verified save {applied.TransferId}.");
             }
         }

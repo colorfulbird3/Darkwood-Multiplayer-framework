@@ -147,7 +147,11 @@ public sealed partial class DarkwoodAdapterRuntime
         log?.LogInfo($"[CHAPTER] saved scene={CurrentScene} static={forceChapterSave} peer={peer}");
         var bundle=DarkwoodSaveBundle.BuildForClient(manager.baseSaveDirectory,profile.id);var id=Guid.NewGuid();SaveState.SetSentSave(peer,id);
         forceChapterSave = false;
-        saveWindows[peer] = new SaveJoinWindow(id, worldEpoch, Time.unscaledTime);
+        // Saving a newly visited location can reassign save UIDs. Describe exactly
+        // this save, retaining network IDs and including late-bound room objects.
+        // A concurrent join must not replace the manifest for this peer.
+        var bindings = scanner.BuildAuthoritativeDescriptors(replication.EntitySnapshot().Where(x => x.Key.IsPersistent));
+        saveWindows[peer] = (new SaveJoinWindow(id, worldEpoch, Time.unscaledTime), bindings);
         CreateFlowTrialDrop();
         var chunks=ChunkTransferAssembler.Split(bundle,128*1024);Queue(peer,ProtocolMessageType.SaveTransferManifest,ReplicationProtocolCodec.Encode(new SaveTransferManifest(id,profile.id,bundle.LongLength,chunks.Length,ChunkTransferAssembler.Hash(bundle),$"Day {profile.day}, chapter {profile.chapter}")));for(var i=0;i<chunks.Length;i++)Queue(peer,ProtocolMessageType.SaveTransferChunk,ReplicationProtocolCodec.Encode(new SaveTransferChunk(id,i,chunks.Length,chunks[i],ChunkTransferAssembler.Hash(chunks[i]))),"存档",i,chunks.Length);log?.LogInfo($"已为玩家 {peer} 准备实时存档：传输 {id}，{bundle.Length} 字节，{chunks.Length} 个数据块。");
     }
@@ -347,7 +351,7 @@ public sealed partial class DarkwoodAdapterRuntime
     private void PrepareSnapshot(int peer,ReadyMessage ready)
     {
         if (joinStates.ContainsKey(peer) || readyPeers.Contains(peer)) return;
-        if (!saveWindows.ContainsKey(peer)) { AbortJoin(peer, "missing save window"); return; }
+        if (!saveWindows.TryGetValue(peer, out var saved)) { AbortJoin(peer, "missing save window"); return; }
         var stableGate = EntityBindingGate.SnapshotReady(hostRegistryStable);
         if (stableGate != null)
         {
@@ -368,8 +372,10 @@ public sealed partial class DarkwoodAdapterRuntime
         if(!string.Equals(ready.RegistryDigest,RegistryDigest,StringComparison.Ordinal))log?.LogWarning($"[SYNC] Peer {peer} local candidate digest differs (host={RegistryDigest}, client={ready.RegistryDigest}); sending authoritative binding manifest + snapshot.");
         if(SaveState.TryGetSentSnapshot(peer,out _))return;
         // 1) Entity Binding Manifest（权威描述符，分块）——客户端必须先完成绑定才能应用快照
+        var authoritativeDescriptors = saved.Bindings;
         if (authoritativeDescriptors.Length == 0) { log?.LogError($"无法为玩家 {peer} 发送绑定清单：主机权威描述符为空（注册表未构建）。"); return; }
-        var transferId = bindingTransferId;
+        var transferId = Guid.NewGuid();
+        var bindingManifestBytes = ReplicationProtocolCodec.Encode(authoritativeDescriptors);
         var chunks = ChunkTransferAssembler.Split(bindingManifestBytes, 64 * 1024);
         Queue(peer, ProtocolMessageType.EntityBindingManifest, ReplicationProtocolCodec.Encode(new EntityBindingManifest(transferId, bindingManifestBytes.LongLength, chunks.Length, ChunkTransferAssembler.Hash(bindingManifestBytes), CurrentScene, registryGeneration, authoritativeDescriptors.Length)));
         for (var i = 0; i < chunks.Length; i++) Queue(peer, ProtocolMessageType.EntityBindingChunk, ReplicationProtocolCodec.Encode(new EntityBindingChunk(transferId, i, chunks.Length, chunks[i], ChunkTransferAssembler.Hash(chunks[i]))), "实体绑定清单", i, chunks.Length);
