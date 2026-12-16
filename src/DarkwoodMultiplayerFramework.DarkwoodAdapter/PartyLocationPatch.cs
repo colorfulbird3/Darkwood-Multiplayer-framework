@@ -133,3 +133,19 @@ internal static class PartyLocationAiPatch
 
     private static IEnumerator HostControlsActors() { yield break; }
 }
+
+// A multiplayer outcome can arrive while the prologue camera still points at
+// this room. Run the game's own early-exit routine before its target is gone.
+[HarmonyPatch(typeof(Dreams), nameof(Dreams.destroyDream))]
+internal static class PartyPrologueCameraPatch
+{
+    private static void Prefix(Dreams __instance)
+    {
+        if (DarkwoodAdapterRuntime.Instance?.IsPartyLocation != true ||
+            __instance.preset == null || __instance.preset.name != "dream_tutorial_01") return;
+        var controller = Singleton<Controller>.Instance;
+        if (controller == null || !controller.playingCutscene || controller.currentCutsceneManager == null) return;
+        controller.currentCutsceneManager.debugEndCutscene();
+        DarkwoodAdapterRuntime.LogMessage("[INSTANCE] released prologue cutscene before unloading tutorial");
+    }
+}
