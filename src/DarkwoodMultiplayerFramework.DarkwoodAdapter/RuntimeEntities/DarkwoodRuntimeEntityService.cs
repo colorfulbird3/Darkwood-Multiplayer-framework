@@ -391,13 +391,15 @@ public sealed class DarkwoodRuntimeEntityService
         {
             clientInventoryMirrors.Remove(despawn.RuntimeEntityId);
             runtime.replication.UnregisterRuntimeEntity(new EntityId(despawn.RuntimeEntityId, false));
-            if (mirror != null) UnityEngine.Object.Destroy(mirror.gameObject);
+            if (mirror != null && !clientEnemyMirrors.Values.Any(c => c != null && c.transform == mirror))
+                UnityEngine.Object.Destroy(mirror.gameObject);
         }
         if (clientEnemyMirrors.TryGetValue(despawn.RuntimeEntityId, out var enemy))
         {
             clientEnemyMirrors.Remove(despawn.RuntimeEntityId);
             runtime.replication.UnregisterRuntimeEntity(new EntityId(despawn.RuntimeEntityId, false));
-            if (enemy != null) UnityEngine.Object.Destroy(enemy.gameObject);
+            if (enemy != null && !clientInventoryMirrors.Values.Contains(enemy.transform))
+                UnityEngine.Object.Destroy(enemy.gameObject);
         }
         runtime.log?.LogInfo($"[RUNTIME] despawn recv id={despawn.RuntimeEntityId} 原因={despawn.Reason} mirror 已销毁，replication 已卸载。");
         // P0-D：World pickup 镜像销毁后验证 cursor 完全独立于 runtime mirror（pickedSlotInventoryAlive 必须 True，UI 存活）。
@@ -427,11 +429,41 @@ public sealed class DarkwoodRuntimeEntityService
         return false;
     }
 
+    // A live character and its death-drop inventory have separate network IDs,
+    // but share one prefab. Both announcements may arrive during the same scan.
+    private GameObject? CreateRuntimeMirror(RuntimeEntitySpawnMessage spawn)
+    {
+        var position = new Vector3(spawn.X, spawn.Y, spawn.Z);
+        var key = spawn.PrototypeId.Replace("(Clone)", "");
+        bool enemy = spawn.Kind == RuntimeEntityKind.Enemy;
+        var others = enemy
+            ? clientInventoryMirrors.Values.AsEnumerable()
+            : clientEnemyMirrors.Values.Where(c => c != null).Select(c => c.transform);
+        var matches = others.Where(t => t != null && t.name == key &&
+            (t.position - position).sqrMagnitude <= 0.0001f && t.GetComponent<Character>() != null &&
+            t.GetComponent<Inventory>() != null &&
+            (enemy ? !clientEnemyMirrors.Values.Contains(t.GetComponent<Character>()) :
+                !clientInventoryMirrors.Values.Contains(t))).Take(2).ToArray();
+        if (matches.Length == 1) return matches[0].gameObject;
+        // Vanilla spawns characters from Prefabs/Characters, whereas the host
+        // scanner reports just the instantiated name.
+        var prefab = Resources.Load<GameObject>("Prefabs/" + key);
+        if (prefab == null && key.IndexOf('/') < 0)
+            prefab = Resources.Load<GameObject>("Prefabs/Characters/" + key);
+        if (prefab == null || (enemy && prefab.GetComponent<Character>() == null) ||
+            (!enemy && prefab.GetComponent<Inventory>() == null)) return null;
+        var go = global::Core.AddPrefab(prefab, position, new Quaternion(spawn.Qx, spawn.Qy, spawn.Qz, spawn.Qw),
+            global::Core.ItemContainer, worldSpace: true);
+        if (!enemy && go != null && go.GetComponent<Character>() is Character character)
+            World.CharacterProxyStateStore.Enter(character);
+        return go;
+    }
+
     private void SpawnLootContainerMirror(RuntimeEntitySpawnMessage spawn)
     {
         try
         {
-            var go = global::Core.AddPrefab(spawn.PrototypeId, new Vector3(spawn.X, spawn.Y, spawn.Z), new Quaternion(spawn.Qx, spawn.Qy, spawn.Qz, spawn.Qw), global::Core.ItemContainer);
+            var go = CreateRuntimeMirror(spawn);
             if (go == null) { runtime.log?.LogWarning($"客户端无法实例化运行时容器：prefab {spawn.PrototypeId} 不存在或不可用。"); return; }
             var inventory = go.GetComponent<Inventory>();
             if (inventory == null) { UnityEngine.Object.Destroy(go); return; }
@@ -442,8 +474,9 @@ public sealed class DarkwoodRuntimeEntityService
                 for (var i = 0; i < slots.Length; i++) { var s = state.Slots[i]; slots[i] = new DarkwoodInventorySlot { Type = s.Type, Amount = s.Amount, Durability = s.Durability, Quality = s.Quality, Recipe = s.Recipe }; }
                 DarkwoodInventoryAdapter.Apply(inventory, slots);
             }
-            foreach (var col in go.GetComponentsInChildren<Collider>(true)) col.enabled = false;
-            runtime.replication.RegisterBinding(new WorldEntityBinding{Id=new EntityId(spawn.RuntimeEntityId,false),Root=go,Primary=inventory,Inventory=inventory,Item=go.GetComponentInChildren<Item>(),Kind=spawn.Kind==RuntimeEntityKind.Enemy?WorldEntityKind.Enemy:(spawn.Kind==RuntimeEntityKind.DroppedItem?WorldEntityKind.DroppedItem:WorldEntityKind.LootContainer)});
+            if (go.GetComponent<Character>() == null)
+                foreach (var col in go.GetComponentsInChildren<Collider>(true)) col.enabled = false;
+            runtime.replication.RegisterBinding(new WorldEntityBinding{Id=new EntityId(spawn.RuntimeEntityId,false),Root=go,Primary=inventory,Inventory=inventory,Item=go.GetComponentInChildren<Item>(),Kind=WorldEntityKind.LootContainer});
             clientInventoryMirrors[spawn.RuntimeEntityId] = go.transform;
             runtime.log?.LogInfo($"客户端已实例化运行时容器镜像：ID {spawn.RuntimeEntityId}，prefab {spawn.PrototypeId}，槽位 {(inventory != null ? inventory.slots.Count : 0)}。");
         }
@@ -619,7 +652,7 @@ public sealed class DarkwoodRuntimeEntityService
     {
         try
         {
-            var go = global::Core.AddPrefab(spawn.PrototypeId, new Vector3(spawn.X, spawn.Y, spawn.Z), new Quaternion(spawn.Qx, spawn.Qy, spawn.Qz, spawn.Qw), global::Core.ItemContainer);
+            var go = CreateRuntimeMirror(spawn);
             if (go == null) { runtime.log?.LogWarning($"客户端无法实例化运行时敌人：prefab {spawn.PrototypeId} 不存在或不可用。"); return; }
             var character = go.GetComponent<Character>();
             if (character == null) { UnityEngine.Object.Destroy(go); runtime.log?.LogWarning($"运行时敌人实例无 Character 组件：{spawn.PrototypeId}。"); return; }
