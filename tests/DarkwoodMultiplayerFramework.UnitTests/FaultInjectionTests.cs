@@ -26,6 +26,7 @@ public sealed class FakeTransport : ITransport
     public void Tick(int processLimit = 100) { }
     public void Stop() => IsConnectedValue = false;
     public void Dispose() => IsConnectedValue = false;
+    public void RaiseConnected() => Connected?.Invoke();
     public void RaiseData(byte[] data) => DataReceived?.Invoke(new ArraySegment<byte>(data));
     public void RaiseDisconnected() => Disconnected?.Invoke();
 }

@@ -69,7 +69,7 @@ internal static class TelepathyConfiguration
 }
 
 // Loads the shipped Telepathy client without coupling protocol code to its concrete version.
-public sealed class TelepathyClientTransport : ITransport
+public sealed class TelepathyClientTransport : ITransport, IConnectErrorSource
 {
     private readonly object client;
     private readonly Type type;
@@ -90,7 +90,15 @@ public sealed class TelepathyClientTransport : ITransport
     public event Action? Connected;
     public event Action<ArraySegment<byte>>? DataReceived;
     public event Action? Disconnected;
-    public void Connect(string address, ushort port) => Invoke("Connect", address, (int)port);
+    private TelepathyConnectDiagnostics? diagnostics;
+    string? IConnectErrorSource.ConnectError => diagnostics?.Error;
+    public void Connect(string address, ushort port)
+    {
+        diagnostics?.Dispose();
+        diagnostics = new TelepathyConnectDiagnostics(client);
+        try { Invoke("Connect", address, (int)port); }
+        catch { diagnostics.Dispose(); throw; }
+    }
     public void Send(ArraySegment<byte> payload, TransportChannel channel = TransportChannel.ReliableGameplay)
     {
         if (channel == TransportChannel.Realtime && !warnedRealtimeFallback)
@@ -111,8 +119,8 @@ public sealed class TelepathyClientTransport : ITransport
             if (!(bool)getNextMessage.Invoke(client, args)!) break;
             message = args[0];
             var eventName = messageType.GetField("eventType")!.GetValue(message)!.ToString();
-            if (eventName == "Connected") Connected?.Invoke();
-            else if (eventName == "Disconnected") Disconnected?.Invoke();
+            if (eventName == "Connected") { diagnostics?.Dispose(); Connected?.Invoke(); }
+            else if (eventName == "Disconnected") { diagnostics?.Dispose(); Disconnected?.Invoke(); }
             else if (eventName == "Data")
             {
                 var data = (byte[])messageType.GetField("data")!.GetValue(message)!;
@@ -120,7 +128,11 @@ public sealed class TelepathyClientTransport : ITransport
             }
         }
     }
-    public void Stop() => Invoke("Disconnect");
+    public void Stop()
+    {
+        diagnostics?.Dispose();
+        Invoke("Disconnect");
+    }
     public void Dispose() => Stop();
     private MethodInfo Find(string name, int count) => Array.Find(type.GetMethods(), x => x.Name == name && x.GetParameters().Length == count) ?? throw new MissingMethodException(type.FullName, name);
     private object? Invoke(string name, params object[] args) => Find(name, args.Length).Invoke(client, args);

@@ -58,6 +58,9 @@ var tests = new (string Name, Action Run)[]
     ("world snapshot wire roundtrip", WorldSnapshotWireRoundtrip),
     ("world snapshot wire corruption", WorldSnapshotWireCorruption),
     ("telepathy loopback handshake", TelepathyLoopbackHandshake),
+    ("telepathy closed TCP port", TelepathyClosedPort),
+    ("telepathy occupied IPv4 port", TelepathyOccupiedPort),
+    ("telepathy silent TCP listener", TelepathySilentListener),
     ("telepathy 128 KiB payload", TelepathyLargePayload),
     ("telepathy loopback rejection", TelepathyLoopbackRejection),
     ("registry digest", RegistryDigest),
@@ -324,6 +327,47 @@ static void WorldSnapshotWireRoundtrip()
 static void WorldSnapshotWireCorruption()
 {
     var bytes=WorldSnapshotWireCodec.Encode(new WorldSnapshotWire("forest","DIGEST",1,Array.Empty<byte[]>(),Array.Empty<byte[]>()));bytes[0]^=0xff;ExpectFailure(()=>WorldSnapshotWireCodec.Decode(bytes));
+}
+static void TelepathyClosedPort()
+{
+    using var client = new ClientHandshakeSession(new TelepathyClientTransport(FindTelepathy()), Identity());
+    client.Connect("127.0.0.1", FindFreePort());
+    var timeout = Stopwatch.StartNew();
+    while (client.LastError.Length == 0 && timeout.Elapsed < TimeSpan.FromSeconds(8)) { client.Tick(); Thread.Sleep(2); }
+    Require(!client.HandshakeComplete && client.Session.Lifecycle.State == ConnectionState.Failed);
+    // Telepathy versions without socket details must still report a TCP failure.
+    Require(client.LastError == "TCP_CONNECTION_REFUSED" || client.LastError == "TCP_CONNECT_FAILED");
+}
+static void TelepathyOccupiedPort()
+{
+    var occupied = new TcpListener(IPAddress.Any, 0) { ExclusiveAddressUse = true };
+    occupied.Start();
+    try
+    {
+        var port = (ushort)((IPEndPoint)occupied.LocalEndpoint).Port;
+        using var host = new HostHandshakeSession(new TelepathyServerTransport(FindTelepathy()), Identity());
+        bool rejected = false;
+        try { host.Start(port); }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse || e.SocketErrorCode == SocketError.AccessDenied)
+        { rejected = true; }
+        Require(rejected && !host.IsActive);
+    }
+    finally { occupied.Stop(); }
+}
+static void TelepathySilentListener()
+{
+    var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    try
+    {
+        using var client = new ClientHandshakeSession(new TelepathyClientTransport(FindTelepathy()), Identity())
+            { HandshakeTimeout = TimeSpan.FromMilliseconds(150) };
+        client.Connect("127.0.0.1", (ushort)((IPEndPoint)listener.LocalEndpoint).Port);
+        var timeout = Stopwatch.StartNew();
+        while (client.LastError.Length == 0 && timeout.Elapsed < TimeSpan.FromSeconds(5)) { client.Tick(); Thread.Sleep(2); }
+        Require(listener.Pending() && client.LastError == "HANDSHAKE_TIMEOUT" && !client.HandshakeComplete);
+    }
+    finally { listener.Stop(); }
 }
 static void TelepathyLoopbackHandshake() => RunTelepathyLoopback(true);
 static void TelepathyLargePayload()

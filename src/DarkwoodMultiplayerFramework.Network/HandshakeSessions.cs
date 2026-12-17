@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Diagnostics;
+using System.Net.Sockets;
 using DarkwoodMultiplayerFramework.Core;
 using DarkwoodMultiplayerFramework.Protocol;
 
@@ -27,6 +29,9 @@ public sealed class ClientHandshakeSession : IDisposable
 {
     private readonly ITransport transport;
     private uint sequence;
+    private readonly Stopwatch phaseTimer = new Stopwatch();
+    public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(20);
+    public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(30);
     public ClientHandshakeSession(ITransport transport, ProtocolIdentity identity)
     {
         this.transport = transport ?? throw new ArgumentNullException(nameof(transport));
@@ -51,12 +56,28 @@ public sealed class ClientHandshakeSession : IDisposable
         if (port == 0) throw new ArgumentOutOfRangeException(nameof(port));
         LastError = string.Empty; HandshakeComplete = false; PeerId = -1; HostSessionId = Guid.Empty; sequence = 0;
         Session.Lifecycle.MoveTo(ConnectionState.Connecting);
-        try { transport.Connect(address, port); }
-        catch (Exception error) { Fail("TRANSPORT_CONNECT_FAILED: " + error.Message); }
+        phaseTimer.Restart();
+        try { transport.Connect(address.Trim(), port); }
+        catch (Exception error)
+        {
+            var code = error.GetBaseException() is SocketException socket
+                ? ConnectionErrors.SocketCode(socket.SocketErrorCode) : "TCP_CONNECT_FAILED";
+            Fail(code + ": " + error.GetBaseException().Message);
+        }
     }
-    public void Tick(int processLimit = 100) => transport.Tick(processLimit);
+    public void Tick(int processLimit = 100)
+    {
+        // Drain received events first. A slow game frame must not discard a queued reply.
+        transport.Tick(processLimit);
+        var state = Session.Lifecycle.State;
+        if (state == ConnectionState.Connecting && phaseTimer.Elapsed >= ConnectTimeout)
+            Fail("TCP_CONNECT_TIMEOUT");
+        else if (state == ConnectionState.VersionChecking && phaseTimer.Elapsed >= HandshakeTimeout)
+            Fail("HANDSHAKE_TIMEOUT");
+    }
     public void Stop()
     {
+        phaseTimer.Reset();
         if (Session.Lifecycle.State == ConnectionState.Disconnected) return;
         if (Session.Lifecycle.State == ConnectionState.Failed) { transport.Stop(); Session.Lifecycle.MoveTo(ConnectionState.Disconnected); }
         else { Session.Lifecycle.MoveTo(ConnectionState.Stopping); transport.Stop(); Session.Lifecycle.MoveTo(ConnectionState.Disconnected); }
@@ -72,10 +93,13 @@ public sealed class ClientHandshakeSession : IDisposable
     {
         if (Session.Lifecycle.State != ConnectionState.Connecting) return;
         Session.Lifecycle.MoveTo(ConnectionState.VersionChecking);
+        phaseTimer.Restart();
         Send(ProtocolMessageType.ClientHello, Session.SessionId, HandshakeProtocolCodec.Encode(new ClientHello(Session.Identity, GuestKey ?? string.Empty)), TransportChannel.Control);
     }
     private void OnData(ArraySegment<byte> packet)
     {
+        if (Session.Lifecycle.State == ConnectionState.Failed || Session.Lifecycle.State == ConnectionState.Disconnected
+            || Session.Lifecycle.State == ConnectionState.Stopping) return;
         try
         {
             var envelope = ProtocolEnvelopeCodec.Decode(packet);
@@ -103,16 +127,20 @@ public sealed class ClientHandshakeSession : IDisposable
                 Fail(string.IsNullOrEmpty(validation.ErrorDetail) ? validation.ErrorCode : $"{validation.ErrorCode} ({validation.ErrorDetail})");
                 return;
             }
+            phaseTimer.Reset();
             HostSessionId = envelope.SessionId; PeerId = hello.PeerId; HandshakeComplete = true;
             Session.Lifecycle.MoveTo(ConnectionState.SaveTransfer); HandshakeSucceeded?.Invoke();
         }
-        catch (Exception error) { Fail("INVALID_HANDSHAKE_PACKET: " + error.Message); }
+        catch (Exception error) { Fail((HandshakeComplete ? "CLIENT_PROTOCOL_FAILED: " : "INVALID_HANDSHAKE_PACKET: ") + error.Message); }
     }
     private void OnDisconnected()
     {
-        HandshakeComplete = false;
-        if (Session.Lifecycle.State == ConnectionState.Stopping) Session.Lifecycle.MoveTo(ConnectionState.Disconnected);
-        else if (Session.Lifecycle.State != ConnectionState.Disconnected && Session.Lifecycle.State != ConnectionState.Failed) Fail("TRANSPORT_DISCONNECTED");
+        var state = Session.Lifecycle.State;
+        if (state == ConnectionState.Stopping || state == ConnectionState.Disconnected || state == ConnectionState.Failed) return;
+        if (state == ConnectionState.Connecting)
+            Fail((transport as IConnectErrorSource)?.ConnectError ?? "TCP_CONNECT_FAILED");
+        else if (state == ConnectionState.VersionChecking) Fail("HANDSHAKE_DISCONNECTED");
+        else Fail("TRANSPORT_DISCONNECTED");
     }
     private void Send(ProtocolMessageType type, Guid sessionId, byte[] payload, TransportChannel channel)
     {
@@ -131,6 +159,7 @@ public sealed class ClientHandshakeSession : IDisposable
     public void Fail(string error)
     {
         if (Session.Lifecycle.State == ConnectionState.Failed) return;
+        phaseTimer.Reset();
         LastError = error; HandshakeComplete = false;
         if (Session.Lifecycle.State != ConnectionState.Disconnected && Session.Lifecycle.State != ConnectionState.Stopping) Session.Lifecycle.MoveTo(ConnectionState.Failed);
         transport.Stop();
