@@ -34,18 +34,21 @@ public sealed class TelepathyServerTransport : IServerTransport
     public void Start(ushort port)
     {
         if (ThreadActive) throw new InvalidOperationException("Telepathy server is already active.");
-        // Windows can allow a dual-stack listener even when a separate IPv4 listener
-        // owns the port and receives all IPv4 clients. Check IPv4 before starting it.
-        if (Socket.OSSupportsIPv4)
-        {
-            using var check = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            check.ExclusiveAddressUse = true;
-            check.Bind(new IPEndPoint(IPAddress.Any, port));
-        }
+        // A Windows dual-stack listener can start alongside a single-family listener
+        // that receives those clients instead. Check each address family separately.
+        if (Socket.OSSupportsIPv4) CheckPort(IPAddress.Any, port);
+        if (Socket.OSSupportsIPv6) CheckPort(IPAddress.IPv6Any, port);
         var result = serverType.GetMethod("Start")!.Invoke(server, new object[] { (int)port });
         if (result is bool started && !started) throw new InvalidOperationException("Telepathy server is already active.");
         listening = false;
         startup.Restart();
+    }
+    private static void CheckPort(IPAddress address, ushort port)
+    {
+        using var check = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        if (address.AddressFamily == AddressFamily.InterNetworkV6) check.DualMode = false;
+        check.ExclusiveAddressUse = true;
+        check.Bind(new IPEndPoint(address, port));
     }
     public void Send(int connectionId, ArraySegment<byte> payload, TransportChannel channel = TransportChannel.ReliableGameplay)
     {

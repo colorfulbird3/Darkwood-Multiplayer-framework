@@ -59,7 +59,8 @@ var tests = new (string Name, Action Run)[]
     ("world snapshot wire corruption", WorldSnapshotWireCorruption),
     ("telepathy loopback handshake", TelepathyLoopbackHandshake),
     ("telepathy closed TCP port", TelepathyClosedPort),
-    ("telepathy occupied IPv4 port", TelepathyOccupiedPort),
+    ("telepathy occupied IPv4 port", () => TelepathyOccupiedPort(IPAddress.Any)),
+    ("telepathy occupied IPv6 port", () => TelepathyOccupiedPort(IPAddress.IPv6Any)),
     ("telepathy silent TCP listener", TelepathySilentListener),
     ("telepathy 128 KiB payload", TelepathyLargePayload),
     ("telepathy loopback rejection", TelepathyLoopbackRejection),
@@ -338,9 +339,12 @@ static void TelepathyClosedPort()
     // Telepathy versions without socket details must still report a TCP failure.
     Require(client.LastError == "TCP_CONNECTION_REFUSED" || client.LastError == "TCP_CONNECT_FAILED");
 }
-static void TelepathyOccupiedPort()
+static void TelepathyOccupiedPort(IPAddress address)
 {
-    var occupied = new TcpListener(IPAddress.Any, 0) { ExclusiveAddressUse = true };
+    var ipv6 = address.AddressFamily == AddressFamily.InterNetworkV6;
+    if (ipv6 && !Socket.OSSupportsIPv6) return;
+    var occupied = new TcpListener(address, 0) { ExclusiveAddressUse = true };
+    if (ipv6) occupied.Server.DualMode = false;
     occupied.Start();
     try
     {
