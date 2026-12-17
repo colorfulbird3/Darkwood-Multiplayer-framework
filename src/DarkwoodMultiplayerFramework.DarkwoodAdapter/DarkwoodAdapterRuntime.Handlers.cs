@@ -928,7 +928,10 @@ public sealed partial class DarkwoodAdapterRuntime
                 case ProtocolMessageType.Error:
                 {
                     var error = ReplicationProtocolCodec.DecodeError(envelope.Payload);
-                    throw new InvalidDataException($"Host error {error.Code}: {error.Detail}");
+                    var code = error.Code == "SCENE_MISMATCH" || error.Code == "RESYNC_REQUIRED" || error.Code == "HOST_HANDLER_FAILED"
+                        ? error.Code : "HOST_HANDLER_FAILED";
+                    runtime.FailClient(code, new InvalidDataException($"Host error {error.Code}: {error.Detail}"));
+                    break;
                 }
             }
         }

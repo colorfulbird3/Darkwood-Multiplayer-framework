@@ -18,7 +18,8 @@ public sealed partial class DarkwoodAdapterRuntime
     }
     private ConnectionState DetectState()
     {
-        if (hostSession == null && clientSession == null) return ConnectionState.Disconnected;
+        if (hostSession == null && clientSession == null)
+            return SessionError.Length == 0 ? ConnectionState.Disconnected : ConnectionState.Failed;
         if (hostSession != null) return hostSession.IsActive ? ConnectionState.Ready : ConnectionState.Connecting;
         if (clientSession == null) return ConnectionState.Disconnected;
         if (sessionError.Length>0||clientSession.Session.Lifecycle.State == ConnectionState.Failed) return ConnectionState.Failed;

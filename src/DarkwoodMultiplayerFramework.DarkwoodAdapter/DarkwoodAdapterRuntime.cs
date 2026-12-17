@@ -79,8 +79,11 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     public long RejectedActionCount => rejectedActions;
     public long DuplicateActionCount => duplicateActions;
     public bool ApplyingAuthoritativeInventory => replication.ApplyingRemote;
-    public string SessionError => sessionError.Length > 0 ? sessionError : LastNetworkError;
-        public string TransferProgress => SaveState.TransferProgressValue; // 状态归服务，只读
+    public string SessionError => Session.Error.Length > 0 ? Session.Error : LastNetworkError;
+    public int SessionPort { get; private set; }
+    public string SessionAddress { get; private set; } = string.Empty;
+    public bool CanRetryJoin => State == ConnectionState.Failed && clientSession != null && clientSession.PeerId < 0;
+    public string TransferProgress => SaveState.TransferProgressValue; // 状态归服务，只读
     public bool IsMultiplayerActive => hostSession?.IsActive == true || clientSession?.HandshakeComplete == true;
     public bool AllDowned => DarkwoodDownedPatch.AllDowned;
     public RescueProgressMessage LastRescueProgress => Combat?.LastRescueProgress ?? default;
@@ -243,23 +246,57 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             return;
         }
         StopNetwork();
-        hostSession = new HostHandshakeSession(new TelepathyServerTransport(telepathyPath), Identity);
-        hostSession.PeerAccepted += OnPeerAccepted;
-        hostSession.PeerRejected += OnPeerRejected;
-        hostSession.PeerDisconnected += OnPeerDisconnected;
-        hostSession.MessageReceived += OnHostMessage;
-        hostSession.MaxPeers = Math.Max(0, ConfiguredPlayerCount - 1);
-        // 玩家状态清理归 Players.Reset()
-        hostSession.Start(Port);
+        SessionPort = Port;
+        try
+        {
+            hostSession = new HostHandshakeSession(new TelepathyServerTransport(telepathyPath), Identity);
+            hostSession.PeerAccepted += OnPeerAccepted;
+            hostSession.PeerRejected += OnPeerRejected;
+            hostSession.PeerDisconnected += OnPeerDisconnected;
+            hostSession.MessageReceived += OnHostMessage;
+            hostSession.MaxPeers = Math.Max(0, ConfiguredPlayerCount - 1);
+            hostSession.Start((ushort)SessionPort);
+        }
+        catch (Exception error) { FailHostListener(error); return; }
         Session.Role = MultiplayerRole.Host;
         Session.SessionId = Guid.NewGuid();
         Session.LocalPeerId = 0;
         Session.Scene = CurrentScene;
         Session.Error = string.Empty;
-        Session.IsMultiplayerActive = true;
-        log?.LogInfo($"主机正在监听 TCP 端口 {Port}（访客上限 {hostSession.MaxPeers}，联机人数 {ConfiguredPlayerCount}）。");
-        hostRegistryStable = false;
-        hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry()); // World Stable → Build generation → Binding → Snapshot → Ready
+        SetState(ConnectionState.Connecting);
+        log?.LogInfo($"正在启动 TCP 监听，端口 {SessionPort}。");
+    }
+
+    private void TickHostListener()
+    {
+        if (hostSession == null) return;
+        if (!Session.IsMultiplayerActive)
+        {
+            // Confirm the socket before reporting Ready or dispatching a guest's first packet.
+            hostSession.Tick(0);
+            if (!hostSession.IsActive) return;
+            Session.IsMultiplayerActive = true;
+            log?.LogInfo($"主机正在监听 TCP 端口 {SessionPort}（访客上限 {hostSession.MaxPeers}，联机人数 {ConfiguredPlayerCount}）。");
+            hostRegistryStable = false;
+            hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry());
+        }
+        hostSession.Tick();
+    }
+
+    private void FailHostListener(Exception error)
+    {
+        var code = Session.IsMultiplayerActive ? "HOST_LISTENER_STOPPED" : "HOST_LISTEN_FAILED";
+        if (error.GetBaseException() is System.Net.Sockets.SocketException socket)
+        {
+            var socketCode = ConnectionErrors.SocketCode(socket.SocketErrorCode);
+            if (socketCode == "TCP_PORT_IN_USE" || socketCode == "TCP_ACCESS_DENIED") code = socketCode;
+        }
+        var port = SessionPort;
+        StopNetwork();
+        SessionPort = port;
+        Session.Error = sessionError = code;
+        SetState(ConnectionState.Failed);
+        log?.LogError(ConnectionErrors.Describe(code, port) + " " + error);
     }
 
     public void ConnectClient()
@@ -278,26 +315,35 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         // 存档保护：一旦本进程尝试作为客机联机，就进入保护态（禁止写本地存档），直到重启游戏。
         // 客机只需要读主机档，任何本地写档都可能把主机世界写进自己的存档（真机坏档事故）。
         if (!SaveGuardActive) { SaveGuardActive = true; log?.LogInfo("[SAVE-GUARD] 已进入存档保护态：本进程联机期间及其后（重启前）不会写入本地存档。"); }
-        clientSession = new ClientHandshakeSession(new TelepathyClientTransport(telepathyPath), Identity);
-        clientSession.HandshakeSucceeded += OnHandshakeSucceeded;
-        clientSession.HandshakeFailed += OnHandshakeFailed;
-        clientSession.MessageReceived += OnClientMessage;
-        clientSession.GuestKey = DarkwoodPlayerService.NormalizeGuestKey(playerNameConfig?.Value);
-        clientSession.Connect(addressConfig?.Value ?? "127.0.0.1", Port);
-        Session.Role = MultiplayerRole.Client;
-        Session.LocalPeerId = -1;
-        Session.Error = string.Empty;
-        log?.LogInfo($"客户端正在连接 {addressConfig?.Value ?? "127.0.0.1"}:{Port}（身份 {clientSession.GuestKey}）。");
+        SessionPort = Port;
+        SessionAddress = ConfiguredAddress.Trim();
+        try
+        {
+            clientSession = new ClientHandshakeSession(new TelepathyClientTransport(telepathyPath), Identity);
+            clientSession.HandshakeSucceeded += OnHandshakeSucceeded;
+            clientSession.HandshakeFailed += OnHandshakeFailed;
+            clientSession.MessageReceived += OnClientMessage;
+            clientSession.GuestKey = DarkwoodPlayerService.NormalizeGuestKey(playerNameConfig?.Value);
+            Session.Role = MultiplayerRole.Client;
+            Session.LocalPeerId = -1;
+            Session.Error = string.Empty;
+            log?.LogInfo($"客户端正在连接 {SessionAddress}:{SessionPort}（身份 {clientSession.GuestKey}）。");
+            clientSession.Connect(SessionAddress, (ushort)SessionPort);
+            SetState(clientSession.Session.Lifecycle.State);
+        }
+        catch (Exception error) { FailClient("TRANSPORT_CONNECT_FAILED", error); }
     }
 
     public bool ApplyNetworkConfiguration(string address, string portText, out string error)
     {
         error = string.Empty;
         address = (address ?? string.Empty).Trim();
-        if (address.Length == 0) { error = "Host address is required."; return false; }
+        if (address.Length == 0) { error = "请输入主机地址。"; return false; }
+        if (Uri.CheckHostName(address) == UriHostNameType.Unknown)
+        { error = "请输入有效的主机 IP 或主机名，端口请单独填写。"; return false; }
         if (!int.TryParse((portText ?? string.Empty).Trim(), out var port) || port < 1 || port > 65535)
-        { error = "Port must be between 1 and 65535."; return false; }
-        if (addressConfig == null || portConfig == null) { error = "Configuration is not ready."; return false; }
+        { error = "TCP 端口必须是 1 到 65535 之间的整数。"; return false; }
+        if (addressConfig == null || portConfig == null) { error = "联机配置尚未就绪，请稍后重试。"; return false; }
         addressConfig.Value = address;
         portConfig.Value = port;
         addressConfig.ConfigFile.Save();
@@ -345,6 +391,8 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         else replication.RestoreSimulation();
         replication.ResetDeltaDiagnostics(); clientCandidatesReady=false; clientCandidatesCount=0; clientCandidateDigest=string.Empty; lastBindingGeneration=-1; bindingAssembler=null;  ActiveClientSaveDirectory=string.Empty; sessionError=string.Empty; scheduledStopAt=0f; clientSaveLoadKicked=false; Combat?.Reset();
  Session.Reset();
+ SessionPort = 0;
+ SessionAddress = string.Empty;
  SetState(ConnectionState.Disconnected);
  }
 
@@ -395,7 +443,14 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     {
         if (quitting) return; // 退出阶段不再执行任何每帧调度（防关闭卡死）
         PollHotkeys();
-        try { hostSession?.Tick(); clientSession?.Tick(); }
+        try { TickHostListener(); }
+        catch (Exception error)
+        {
+            if (hostSession?.IsActive != true) FailHostListener(error);
+            else log?.LogError("主机处理网络消息失败：" + error);
+            return;
+        }
+        try { clientSession?.Tick(); }
         catch (Exception error) { FailClient("TRANSPORT_TICK_FAILED",error); }
         try
         {

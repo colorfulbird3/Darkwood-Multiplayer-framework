@@ -65,7 +65,12 @@ public sealed partial class DarkwoodAdapterRuntime
         log?.LogInfo($"握手成功。玩家 ID：{clientSession?.PeerId}，主机会话：{clientSession?.HostSessionId}。");
         clientSession?.Send(ProtocolMessageType.SaveTransferRequest,ReplicationProtocolCodec.Encode(new SaveTransferRequest(Guid.NewGuid())));
     }
-    private void OnHandshakeFailed(string error) => log?.LogError($"握手失败：{error}");
+    private void OnHandshakeFailed(string error)
+    {
+        Session.IsMultiplayerActive = false;
+        Session.Error = error;
+        log?.LogError($"联机失败：{ConnectionErrors.Describe(error, SessionPort)} 详细信息：{error}");
+    }
     private void OnPeerAccepted(int connectionId)
     {
         var key = "player";
