@@ -73,6 +73,18 @@ public sealed class SyncHealthStats
             snapshot.Append(" pickupCommitSent=").Append(Interlocked.Read(ref pickupCommitSent));
             snapshot.Append(" dropCommitSent=").Append(Interlocked.Read(ref dropCommitSent));
         }
+        if ((runtime.IsHost || runtime.IsClient) && Player.Instance != null)
+        {
+            var controller = Singleton<Controller>.Instance;
+            snapshot.Append(" loading=").Append(global::Core.loadingGame)
+                .Append(" paused=").Append(global::Core.Paused)
+                .Append(" timeScale=").Append(UnityEngine.Time.timeScale)
+                .Append(" forbidInputs=").Append(global::Core.forbidInputs)
+                .Append(" buttonsDisabled=").Append(controller == null ? "unknown" : controller.buttonsDisabled.ToString())
+                .Append(" downed=").Append(DarkwoodDownedPatch.LocalDowned)
+                .Append(" alive=").Append(Player.Instance.alive)
+                .Append(" focused=").Append(UnityEngine.Application.isFocused);
+        }
         runtime.log?.LogInfo(snapshot.ToString());
     }
 }
