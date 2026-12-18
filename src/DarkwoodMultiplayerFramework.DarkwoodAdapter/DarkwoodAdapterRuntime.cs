@@ -33,7 +33,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     public Actions.ActionSyncManager? Actions { get; private set; }
     private bool quitting;
     public bool IsQuitting => quitting;
-    private void OnApplicationQuit() { quitting = true; }
+    private void OnApplicationQuit() { quitting = true; StopSteamRoom(); }
     long IMultiplayerRuntimeHost.ServerTick => serverTick;
     DarkwoodEntityReplication IMultiplayerRuntimeHost.Replication => replication;
     DarkwoodPlayerService IMultiplayerRuntimeHost.Players => Players;
@@ -250,7 +250,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         SessionPort = Port;
         try
         {
-            hostSession = new HostHandshakeSession(new TelepathyServerTransport(telepathyPath), Identity);
+            hostSession = new HostHandshakeSession(CreateServer(), Identity);
             hostSession.PeerAccepted += OnPeerAccepted;
             hostSession.PeerRejected += OnPeerRejected;
             hostSession.PeerDisconnected += OnPeerDisconnected;
@@ -277,7 +277,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             hostSession.Tick(0);
             if (!hostSession.IsActive) return;
             Session.IsMultiplayerActive = true;
-            log?.LogInfo($"主机正在监听 TCP 端口 {SessionPort}（访客上限 {hostSession.MaxPeers}，联机人数 {ConfiguredPlayerCount}）。");
+            if (TcpListening) log?.LogInfo($"主机正在监听 TCP 端口 {SessionPort}（访客上限 {hostSession.MaxPeers}，联机人数 {ConfiguredPlayerCount}）。");
             hostRegistryStable = false;
             hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry());
         }
@@ -300,7 +300,9 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         log?.LogError(ConnectionErrors.Describe(code, port) + " " + error);
     }
 
-    public void ConnectClient()
+    internal void RetryJoin() { if (UsingSteam) ConnectClientVia(steamHost); else ConnectClient(); }
+
+    private void ConnectClientVia(SteamP2pEndpoint? friend)
     {
         if (clientSession != null && (clientSession.Session.Lifecycle.State == ConnectionState.SaveTransfer
             || clientSession.Session.Lifecycle.State == ConnectionState.LoadingSave
@@ -312,15 +314,29 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             log?.LogWarning("客户端正在加载主机存档/等待快照，忽略新的连接请求（请等待当前流程完成后再按 F2）。");
             return;
         }
+        if (friend.HasValue && !CanDialSteam(friend.Value))
+        {
+            if (hostSession == null && (clientSession == null || CanRetryJoin))
+            {
+                Session.Error = "STEAM_CONNECT_FAILED";
+                SetState(ConnectionState.Failed);
+            }
+            return;
+        }
         StopNetwork();
         // 存档保护：一旦本进程尝试作为客机联机，就进入保护态（禁止写本地存档），直到重启游戏。
         // 客机只需要读主机档，任何本地写档都可能把主机世界写进自己的存档（真机坏档事故）。
         if (!SaveGuardActive) { SaveGuardActive = true; log?.LogInfo("[SAVE-GUARD] 已进入存档保护态：本进程联机期间及其后（重启前）不会写入本地存档。"); }
         SessionPort = Port;
-        SessionAddress = ConfiguredAddress.Trim();
+        steamHost = friend;
+        if (friend.HasValue) SessionPort = friend.Value.VirtualPort;
+        SessionAddress = UsingSteam ? "Steam P2P" : ConfiguredAddress.Trim();
         try
         {
-            clientSession = new ClientHandshakeSession(new TelepathyClientTransport(telepathyPath), Identity);
+            ITransport transport = UsingSteam
+                ? new SteamP2pClientTransport(steam!, s => log?.LogInfo(s))
+                : new TelepathyClientTransport(telepathyPath);
+            clientSession = new ClientHandshakeSession(transport, Identity);
             clientSession.HandshakeSucceeded += OnHandshakeSucceeded;
             clientSession.HandshakeFailed += OnHandshakeFailed;
             clientSession.MessageReceived += OnClientMessage;
@@ -329,10 +345,10 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             Session.LocalPeerId = -1;
             Session.Error = string.Empty;
             log?.LogInfo($"客户端正在连接 {SessionAddress}:{SessionPort}（身份 {clientSession.GuestKey}）。");
-            clientSession.Connect(SessionAddress, (ushort)SessionPort);
+            clientSession.Connect(friend.HasValue ? "steam:" + friend.Value : SessionAddress, (ushort)SessionPort);
             SetState(clientSession.Session.Lifecycle.State);
         }
-        catch (Exception error) { FailClient("TRANSPORT_CONNECT_FAILED", error); }
+        catch (Exception error) { FailClient(UsingSteam ? "STEAM_CONNECT_FAILED" : "TRANSPORT_CONNECT_FAILED", error); }
     }
 
     public bool ApplyNetworkConfiguration(string address, string portText, out string error)
@@ -340,7 +356,8 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         error = string.Empty;
         address = (address ?? string.Empty).Trim();
         if (address.Length == 0) { error = "请输入主机地址。"; return false; }
-        if (Uri.CheckHostName(address) == UriHostNameType.Unknown)
+        if (SteamP2pAddress.LooksLikeSteamAddress(address) ? !SteamP2pAddress.TryParse(address, 17777, out _) :
+            Uri.CheckHostName(address) == UriHostNameType.Unknown)
         { error = "请输入有效的主机 IP 或主机名，端口请单独填写。"; return false; }
         if (!int.TryParse((portText ?? string.Empty).Trim(), out var port) || port < 1 || port > 65535)
         { error = "TCP 端口必须是 1 到 65535 之间的整数。"; return false; }
@@ -362,6 +379,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
 
     public void StopNetwork()
     {
+        StopSteamRoom();
         clientWorldFreshForSession=false;
         ResetWorldFlow();
         if (hostRegistryStabilizer != null) { StopCoroutine(hostRegistryStabilizer); hostRegistryStabilizer = null; }
@@ -443,6 +461,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     public void Update()
     {
         if (quitting) return; // 退出阶段不再执行任何每帧调度（防关闭卡死）
+        TickSteam();
         PollHotkeys();
         try { TickHostListener(); }
         catch (Exception error)
@@ -762,6 +781,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     {
         SceneManager.sceneLoaded -= OnSceneLoaded;
         StopNetwork();
+        steam?.Dispose();
         if (ReferenceEquals(Instance, this)) Instance = null;
     }
 

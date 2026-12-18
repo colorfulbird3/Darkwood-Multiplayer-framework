@@ -273,7 +273,9 @@ public sealed partial class DarkwoodAdapterRuntime
         if (returnChapter.Length != 0)
         {
             var target = returnChapter;
+            var previousHost = steamHost;
             StopNetwork();
+            chapterSteamHost = previousHost;
             global::Core.returnToMainMenu();
             waitingChapter = target;
             menuDeadline = Time.unscaledTime + 60f;
@@ -295,7 +297,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if (menuReadySince == 0) menuReadySince = Time.unscaledTime;
         if (Time.unscaledTime - menuReadySince < 3f) return true;
         var next = waitingChapter;
-        ConnectClient();
+        ConnectClientVia(chapterSteamHost);
         expectedChapter = next;
         log?.LogInfo($"[CHAPTER] clean menu, requesting full save target={next}");
         return true;

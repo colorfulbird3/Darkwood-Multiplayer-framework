@@ -11,6 +11,7 @@ namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 
 public sealed partial class DarkwoodAdapterRuntime
 {
+    private ConfigEntry<bool>? steamFriendsConfig;
     private ConfigEntry<string>? addressConfig;
     private ConfigEntry<int>? portConfig;
     private ConfigEntry<int>? playerCountConfig;
@@ -29,6 +30,7 @@ public sealed partial class DarkwoodAdapterRuntime
     }
     public void Configure(ConfigFile config)
     {
+        steamFriendsConfig = config.Bind("Network", "SteamP2P", true, "允许 Steam 好友通过好友列表加入。关闭后仍可通过 TCP 加入。");
         addressConfig = config.Bind("Network", "Address", "127.0.0.1", "Host address used by F2 client connect.");
         portConfig = config.Bind("Network", "Port", 17777, "TCP port used by the standalone DMF 0.8 transport.");
         playerCountConfig = config.Bind("Gameplay", "PlayerCount", 2, "Target player count and new shared-container loot multiplier.");
