@@ -16,8 +16,8 @@ internal static class HandshakeBuildIdentityLog
         try
         {
             System.Console.WriteLine($"[BUILD-MISMATCH] {direction} reject code={errorCode}");
-            System.Console.WriteLine($"[BUILD] remote: commit={(remote.GitCommit?.Length >= 12 ? remote.GitCommit.Substring(0, 12) : remote.GitCommit)} dirty={remote.Dirty} source={remote.SourceFingerprint}");
-            System.Console.WriteLine($"[BUILD] local : commit={(local.GitCommit?.Length >= 12 ? local.GitCommit.Substring(0, 12) : local.GitCommit)} dirty={local.Dirty} source={local.SourceFingerprint}");
+            System.Console.WriteLine($"[BUILD] remote: commit={(remote.GitCommit?.Length >= 12 ? remote.GitCommit.Substring(0, 12) : remote.GitCommit)} dirty={remote.Dirty} source={remote.SourceFingerprint} hash={remote.SourceHash}");
+            System.Console.WriteLine($"[BUILD] local : commit={(local.GitCommit?.Length >= 12 ? local.GitCommit.Substring(0, 12) : local.GitCommit)} dirty={local.Dirty} source={local.SourceFingerprint} hash={local.SourceHash}");
             if (remote.Dirty || local.Dirty)
                 System.Console.WriteLine("[BUILD] local working tree contains uncommitted changes");
         }
@@ -114,10 +114,16 @@ public sealed class ClientHandshakeSession : IDisposable
             {
                 var rejection = HandshakeProtocolCodec.DecodeReject(envelope.Payload);
                 RequireMatchingEnvelope(envelope, rejection.HostIdentity);
-                Fail(rejection.ErrorCode);
+                Fail(rejection.HostIdentity.FrameworkVersion == Session.Identity.FrameworkVersion
+                    ? rejection.ErrorCode : "INCOMPATIBLE_FRAMEWORK_VERSION");
                 return;
             }
             if (envelope.MessageType != ProtocolMessageType.ServerHello) throw new InvalidDataException("Expected ServerHello.");
+            if (HandshakeProtocolCodec.ReadHelloFramework(envelope.Payload) != Session.Identity.FrameworkVersion)
+            {
+                Fail("INCOMPATIBLE_FRAMEWORK_VERSION");
+                return;
+            }
             var hello = HandshakeProtocolCodec.DecodeServerHello(envelope.Payload);
             RequireMatchingEnvelope(envelope, hello.Identity);
             var validation = HandshakeValidator.Validate(hello.Identity, Session.Identity);
@@ -220,8 +226,14 @@ public sealed class HostHandshakeSession : IDisposable
             if (envelope.MessageType != ProtocolMessageType.ClientHello) throw new InvalidDataException("Expected ClientHello.");
             if (envelope.Sequence <= peer.LastSequence) throw new InvalidDataException("Handshake sequence is stale.");
             peer.LastSequence = envelope.Sequence;
-            var hello = HandshakeProtocolCodec.DecodeClientHello(envelope.Payload);
             if (envelope.ProtocolVersion != ProtocolVersions.EnvelopeProtocol) throw new InvalidDataException("Envelope protocol version differs from the framework constant.");
+            // Only the framework string is safe to parse before the schema gate.
+            if (HandshakeProtocolCodec.ReadHelloFramework(envelope.Payload) != Identity.FrameworkVersion)
+            {
+                Reject(connectionId, "INCOMPATIBLE_FRAMEWORK_VERSION");
+                return;
+            }
+            var hello = HandshakeProtocolCodec.DecodeClientHello(envelope.Payload);
             var result = HandshakeValidator.Validate(Identity, hello.Identity);
             if (!result.Accepted)
             {

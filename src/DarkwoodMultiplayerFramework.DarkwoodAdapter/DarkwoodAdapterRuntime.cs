@@ -229,7 +229,8 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         Application.version,
         DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit,
         DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceFingerprint,
-        DarkwoodMultiplayerFramework.Core.BuildIdentity.GitDirty);
+        DarkwoodMultiplayerFramework.Core.BuildIdentity.GitDirty,
+        DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceHash);
 
 
 

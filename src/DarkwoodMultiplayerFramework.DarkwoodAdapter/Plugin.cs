@@ -20,7 +20,7 @@ public sealed class Plugin : BaseUnityPlugin
     public const string Name = "Darkwood Multiplayer Framework - Darkwood Adapter";
     // BepInEx 5 parses this value as System.Version while scanning plugins.
     public const string PluginVersion = "0.8.9.4";
-    public const string DisplayVersion = "0.8.9.4-pre3";
+    public const string DisplayVersion = DarkwoodMultiplayerFramework.Core.BuildIdentity.Version;
     public const string Version = DisplayVersion;
 
     private GameObject? runtimeObject;
@@ -60,7 +60,7 @@ public sealed class Plugin : BaseUnityPlugin
         var selfTest = runtimeObject.AddComponent<DarkwoodSelfTestClient>();
         if (runtime.AutoSelfTest) selfTest.AutoStart();
         // v0.9.2 P0-BUILD-IDENTITY
-        Logger.LogInfo($"[BUILD] version={DarkwoodMultiplayerFramework.Core.BuildIdentity.Version} commit={(DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit.Length >= 12 ? DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit.Substring(0, 12) : DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit)} dirty={DarkwoodMultiplayerFramework.Core.BuildIdentity.GitDirty} source={DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceFingerprint} protocol={DarkwoodMultiplayerFramework.Core.BuildIdentity.ProtocolVersion} buildUtc={DarkwoodMultiplayerFramework.Core.BuildIdentity.BuildUtc}");
+        Logger.LogInfo($"[BUILD] version={DarkwoodMultiplayerFramework.Core.BuildIdentity.Version} commit={(DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit.Length >= 12 ? DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit.Substring(0, 12) : DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit)} dirty={DarkwoodMultiplayerFramework.Core.BuildIdentity.GitDirty} source={DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceFingerprint} hash={DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceHash} protocol={DarkwoodMultiplayerFramework.Core.BuildIdentity.ProtocolVersion} buildUtc={DarkwoodMultiplayerFramework.Core.BuildIdentity.BuildUtc}");
         Logger.LogInfo($"Darkwood adapter {DisplayVersion} loaded; host-authoritative entity ids + binding manifest + real world-stable registry gate; loopback self-test (SelfTestAuto).");
 
         // v0.9.2 TestHarness: only enabled if --dmf-test or DMF_TEST_ENABLED=1 is present.

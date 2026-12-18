@@ -53,7 +53,7 @@ public static class ConnectionErrors
             "HANDSHAKE_DISCONNECTED" => "TCP 已接通，但握手完成前连接中断。请核对端口，并查看主机的联机日志。",
             "INCOMPATIBLE_FRAMEWORK_VERSION" => "双方的 DMF 协议版本不同。请使用同一份联机安装包。",
             "INCOMPATIBLE_GAME_BUILD" => "双方的 Darkwood 游戏版本不同。请将游戏更新到相同版本。",
-            "BUILD_MISMATCH" or "BUILD_SOURCE_FINGERPRINT_MISMATCH" => "双方的 DMF 构建不同。即使显示的版本号相同，也请用同一份安装包重新安装。",
+            "BUILD_MISMATCH" or "BUILD_SOURCE_FINGERPRINT_MISMATCH" or "BUILD_SOURCE_HASH_MISMATCH" => "双方的 DMF 构建不同。即使显示的版本号相同，也请用同一份安装包重新安装。",
             "BUILD_DIRTY" => "有一端使用了含未提交改动的开发构建。请双方使用同一份干净构建。",
             "SESSION_FULL" => "房间已满。请让主机检查联机人数设置，人数包含主机本人。",
             "INVALID_HANDSHAKE_PACKET" => "握手数据无效。请核对端口，并确认双方使用同一份联机安装包。",
