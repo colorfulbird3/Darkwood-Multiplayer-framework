@@ -208,9 +208,10 @@ public sealed partial class DarkwoodAdapterRuntime
     private void ReleaseFlowPause()
     {
         if (!ownsPause) return;
-        // Core.unpause refuses to run inside a menu. A non-pausing map will
-        // not resume on close, so retry the network-owned resume next tick.
-        if (global::Core.Paused && DarkwoodMapPatch.LocalMapOpen && IsLiveClient) return;
+        // A local-only screen won't resume a network pause when it closes.
+        // Keep ownership until vanilla accepts the resume outside the menu.
+        if (global::Core.Paused && IsLiveClient && (DarkwoodMapPatch.LocalMapOpen ||
+            (DarkwoodLocalMenuPatch.LocalMenuOpen && Player.Instance.inMenu()))) return;
         if (global::Core.Paused && (Player.Instance == null || !Player.Instance.inMenu())) global::Core.unpause();
         // A local menu owns its own resume. Never close it or force timeScale.
         ownsPause = false;
