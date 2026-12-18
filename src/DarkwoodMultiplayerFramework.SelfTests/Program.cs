@@ -14,6 +14,11 @@ using DarkwoodMultiplayerFramework.Snapshots;
 
 var tests = new (string Name, Action Run)[]
 {
+    ("steam p2p connect string", SteamP2pSelfTests.ConnectString),
+    ("steam p2p host advertise", SteamP2pSelfTests.HostAdvertise),
+    ("steam p2p composite mapping", SteamP2pSelfTests.CompositeMapping),
+    ("steam p2p loopback handshake", SteamP2pSelfTests.LoopbackHandshake),
+    ("steam p2p loopback large payload", SteamP2pSelfTests.LoopbackLargePayload),
     ("compatible handshake", CompatibleHandshake),
     ("game version mismatch", GameVersionMismatch),
     ("protocol envelope roundtrip", EnvelopeRoundtrip),
