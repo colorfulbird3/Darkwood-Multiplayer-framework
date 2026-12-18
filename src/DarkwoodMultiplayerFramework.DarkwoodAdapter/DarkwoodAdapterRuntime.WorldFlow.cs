@@ -226,6 +226,7 @@ public sealed partial class DarkwoodAdapterRuntime
         ResetEntry(true);
         flow.Reset(); flowSequence.Clear(); chapterPeers.Clear();
         guestDrags.Clear(); localDrag = null;
+        pendingWeapons.Clear();
         hostPause = applyingDreamExit = forceChapterSave = false;
         dreamElapsed = menuReadySince = 0;
         startedDreamCommand = 0;

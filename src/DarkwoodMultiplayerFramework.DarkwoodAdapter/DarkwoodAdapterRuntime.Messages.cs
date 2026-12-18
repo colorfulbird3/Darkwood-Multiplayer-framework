@@ -119,7 +119,6 @@ public sealed partial class DarkwoodAdapterRuntime
     }
 
     // 阶段二：世界状态对象交互意图（发电机 toggle 等）——Host 原版执行后即时广播权威状态。
-    [System.Obsolete("Legacy authority path; not used in Trusted Client mode (P0-12).")]
     public bool TryRequestStateObjectInteract(EntityId id, string interaction)
     {
         if (clientSession?.Session.Lifecycle.State != ConnectionState.Ready || !IsMultiplayerActive)

@@ -659,7 +659,7 @@ public sealed class DarkwoodRuntimeEntityService
                                 // P0-1：镜像物品必须经原版按 type 创建链（createItem(string,...) → new InvItemClass(type,...) + initialize），
                                 // 绝不复制 DroppedItem prefab 默认 InvItem/UI/baseClass/sprite；InitialState 仅作为权威数据。
                                 if (!InvItemClass.isNull(slot.invItem)) slot.invItem.clear();
-                                slot.createItem(s.Type, s.Amount, s.Durability, (InvItem.ModifierQuality)s.Quality, s.Recipe);
+                                slot.createItem(DarkwoodInventoryAdapter.Restore(s.Type, s.Durability, s.Amount, (InvItem.ModifierQuality)s.Quality, s.Recipe));
                                 try { dropped.refreshItems(); } catch (Exception) { }
                                 runtime.log?.LogInfo($"[DROP-MIRROR] runtimeId={spawn.RuntimeEntityId} authoritativeType={s.Type} amount={s.Amount} prefab={(usedProto ? "prototype:" + s.Type : "generic")} slots={dropped.slots.Count}");
                             }

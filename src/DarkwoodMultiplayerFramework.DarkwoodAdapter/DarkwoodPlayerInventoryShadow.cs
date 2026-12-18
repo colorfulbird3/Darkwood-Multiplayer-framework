@@ -33,7 +33,7 @@ public sealed class DarkwoodPlayerInventoryShadow
         {
             try
             {
-                var item = new InvItemClass(entry.Type, 100f, entry.Amount, (InvItem.ModifierQuality)0, false);
+                var item = new InvItemClass(entry.Type, 1f, entry.Amount, (InvItem.ModifierQuality)0, false);
                 if (item == null || item.baseClass == null) throw new InvalidOperationException("未知物品类型");
                 if (!CanAdd(item)) { warn?.Invoke($"访客初始装备已满，跳过 {entry.Type}"); continue; }
                 Add(item);
@@ -49,7 +49,7 @@ public sealed class DarkwoodPlayerInventoryShadow
             if (string.IsNullOrEmpty(s.Type) || s.Amount <= 0) { destination.Add(new Slot()); continue; }
             try
             {
-                var item = new InvItemClass(s.Type, s.Durability, s.Amount, (InvItem.ModifierQuality)s.Quality, s.Recipe);
+                var item = DarkwoodInventoryAdapter.Restore(s.Type, s.Durability, s.Amount, (InvItem.ModifierQuality)s.Quality, s.Recipe);
                 var baseClass = item?.baseClass;
                 if (baseClass == null) throw new InvalidOperationException("未知物品类型");
                 destination.Add(new Slot { Type = s.Type, Amount = s.Amount, Durability = s.Durability, Quality = s.Quality, Recipe = s.Recipe, MaxAmount = Math.Max(1, baseClass.maxAmount), Stackable = baseClass.stackable });
@@ -234,7 +234,7 @@ public sealed class DarkwoodPlayerInventoryShadow
     public PlayerInventoryStatePayload CaptureState(int playerId=0)=>new PlayerInventoryStatePayload(ToWire(backpack),ToWire(hotbar),Revision,playerId);
 
     private IEnumerable<Slot> AllSlots(){foreach(var slot in backpack)yield return slot;foreach(var slot in hotbar)yield return slot;}
-    private static InvItemClass ToItemClass(Slot slot)=>new InvItemClass(slot.Type,slot.Durability,slot.Amount,(InvItem.ModifierQuality)slot.Quality,slot.Recipe);
+    private static InvItemClass ToItemClass(Slot slot)=>DarkwoodInventoryAdapter.Restore(slot.Type,slot.Durability,slot.Amount,(InvItem.ModifierQuality)slot.Quality,slot.Recipe);
     private static void Clear(Slot slot){slot.Type=string.Empty;slot.Amount=0;slot.Durability=0;slot.Quality=0;slot.Recipe=false;slot.MaxAmount=1;slot.Stackable=false;}
     internal static InventorySlotWire[] ToWire(List<Slot> source){var result=new InventorySlotWire[source.Count];for(var i=0;i<source.Count;i++){var s=source[i];result[i]=new InventorySlotWire(s.Type,s.Amount,s.Durability,s.Quality,s.Recipe);}return result;}
 }

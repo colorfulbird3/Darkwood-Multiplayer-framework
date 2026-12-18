@@ -607,8 +607,13 @@ var appliedInventories=0;var failedInventories=0;var loggedFailures=0;var skippe
         // Darkwood fires melee hits along transform.up; send the horizontal aim direction.
         var aim=player.transform.up;var pos=player.transform.position;
         var payload=ReplicationProtocolCodec.Encode(new AttackPayload(special?(byte)2:(byte)1,hotbar,slotIndex,aim.x,aim.z,pos.x,pos.z));
+        // Equipment can be crafted or moved locally since the last transaction.
+        MarkContainerOrInventoryChangedEx(player.Hotbar);
+        nextDirtyReportAt = 0f;
+        TickDirtyReport();
         var request=new ActionRequestMessage(Guid.NewGuid(),clientSession.PeerId,ActionKindWire.Attack,0,false,0,payload);
         pendingActions[request.RequestId]=request;
+        pendingWeapons[request.RequestId] = item;
         clientSession.Send(ProtocolMessageType.ActionRequest,ReplicationProtocolCodec.Encode(request));
         log?.LogInfo($"Melee attack request {request.RequestId} sent: {(special?"special":"normal")}, {(hotbar?"hotbar":"backpack")} slot {slotIndex}.");
         return true;

@@ -41,11 +41,11 @@ public sealed partial class DarkwoodAdapterRuntime
             if(item==null||InvItemClass.isNull(item))
             {
                 if(source.Stackable&&source.Amount>Math.Max(1,source.MaxAmount))return false;
-                destination.createItem(source.Type,source.Amount,source.Durability,(InvItem.ModifierQuality)source.Quality,source.Recipe);return true;
+                destination.createItem(DarkwoodInventoryAdapter.Restore(source.Type, source.Durability, source.Amount, (InvItem.ModifierQuality)source.Quality,source.Recipe));return true;
             }
             if(!source.Stackable||item.type!=source.Type||item.baseClass==null||!item.baseClass.stackable)return false;
             var capacity=Math.Max(0,Math.Max(1,item.baseClass.maxAmount)-item.amount);if(capacity<source.Amount)return false;
-            var incomingExact=new InvItemClass(source.Type,source.Durability,source.Amount,(InvItem.ModifierQuality)source.Quality,source.Recipe);
+            var incomingExact=DarkwoodInventoryAdapter.Restore(source.Type,source.Durability,source.Amount,(InvItem.ModifierQuality)source.Quality,source.Recipe);
             item.durability=InvItemClass.getStackedDurability(item,incomingExact,source.Amount);item.amount+=source.Amount;item.refresh();return true;
         }
         var remaining=source.Amount;
@@ -67,7 +67,7 @@ public sealed partial class DarkwoodAdapterRuntime
         }
 
         remaining=source.Amount;
-        var incoming=new InvItemClass(source.Type,source.Durability,source.Amount,(InvItem.ModifierQuality)source.Quality,source.Recipe);
+        var incoming=DarkwoodInventoryAdapter.Restore(source.Type,source.Durability,source.Amount,(InvItem.ModifierQuality)source.Quality,source.Recipe);
         if(source.Stackable)
         {
             foreach(var slot in inventory.slots)
@@ -85,7 +85,7 @@ public sealed partial class DarkwoodAdapterRuntime
             if(remaining<=0)break;
             if(slot==null||!InvItemClass.isNull(slot.invItem))continue;
             var amount=source.Stackable?Math.Min(remaining,Math.Max(1,source.MaxAmount)):remaining;
-            slot.createItem(source.Type,amount,source.Durability,(InvItem.ModifierQuality)source.Quality,source.Recipe);remaining-=amount;
+            slot.createItem(DarkwoodInventoryAdapter.Restore(source.Type, source.Durability, amount, (InvItem.ModifierQuality)source.Quality,source.Recipe));remaining-=amount;
         }
         return remaining==0;
     }
@@ -114,6 +114,7 @@ public sealed partial class DarkwoodAdapterRuntime
         cachedActionOwners.Remove(requestId);
     }
 
+    private readonly System.Collections.Generic.Dictionary<Guid, InvItemClass> pendingWeapons = new();
     private void HandleActionResult(ActionResultMessage result)
     {
         if(!pendingActions.TryGetValue(result.RequestId,out var req))return;
@@ -122,6 +123,29 @@ public sealed partial class DarkwoodAdapterRuntime
         // P0-I：Host Accepted → 客户端在 AuthorityReplayScope 内复演 Darkwood 原版交互方法，再由权威快照 reconcile。
         switch(result.Kind)
         {
+            case ActionKindWire.Attack:
+                // A delayed swing must not roll back an entire backpack or a
+                // torch tick. Only reconcile wear on the matching weapon.
+                if (!pendingWeapons.TryGetValue(result.RequestId, out var usedWeapon)) break;
+                pendingWeapons.Remove(result.RequestId);
+                if (result.TargetValue == 0 || result.Payload.Length == 0) break;
+                var swing = ReplicationProtocolCodec.DecodeAttack(req.Payload);
+                var after = ReplicationProtocolCodec.DecodePlayerInventoryState(result.Payload);
+                var wire = swing.FromHotbar ? after.Hotbar : after.Backpack;
+                var bag = swing.FromHotbar ? Player.Instance.Hotbar : Player.Instance.Inventory;
+                var index = swing.SlotIndex;
+                if (index < 0 || index >= wire.Length || index >= bag.slots.Count) break;
+                var weapon = bag.slots[index].invItem;
+                if (InvItemClass.isNull(weapon) || !ReferenceEquals(usedWeapon, weapon) || !weapon.baseClass.isMelee) break;
+                var hit = wire[index];
+                if (hit.Type != weapon.type && !string.IsNullOrEmpty(hit.Type)) break;
+                var remaining = string.IsNullOrEmpty(hit.Type) ? 0f : hit.Durability;
+                if (weapon.durability > remaining)
+                {
+                    weapon.drainDurability(weapon.durability - remaining);
+                    MarkContainerOrInventoryChangedEx(bag);
+                }
+                break;
             case ActionKindWire.PadlockUnlock:
                 if (Player.Instance != null)
                     Player.Instance.displayMessage(Language.Get("Playermsg_padlockSuccess", "UI"));
@@ -203,7 +227,7 @@ public sealed partial class DarkwoodAdapterRuntime
             if (controller == null || InvItemClass.isNull(controller.pickedUpItem))
             {
                 // 视觉兜底：原版 swap 未挂上（例如拾取自世界的物品 slot 残缺时）——按 Host heldAfter 重建 cursor。
-                var item = new InvItemClass(heldAfter.Type, heldAfter.Durability, heldAfter.Amount, (InvItem.ModifierQuality)heldAfter.Quality, heldAfter.Recipe);
+                var item = DarkwoodInventoryAdapter.Restore(heldAfter.Type, heldAfter.Durability, heldAfter.Amount, (InvItem.ModifierQuality)heldAfter.Quality, heldAfter.Recipe);
                 if (heldAfter.Ammo > 0) item.ammo = heldAfter.Ammo;
                 try { var pl = Player.Instance; if (pl != null && pl.Inventory != null && pl.Inventory.slots.Count > 0) item.initialize(pl.Inventory.slots[0]); } catch (Exception) { }
                 controller.pickedUpItem = item;

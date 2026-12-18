@@ -57,6 +57,7 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         if(!pendingActions.TryGetValue(rejected.RequestId,out var request))return;
         pendingActions.Remove(rejected.RequestId);
+        pendingWeapons.Remove(rejected.RequestId);
         log?.LogWarning($"主机拒绝联机操作 {rejected.RequestId}：{rejected.ErrorCode}，主机版本 {rejected.CurrentRevision}。");
         // P0-H：NOT_HOLDING/ALREADY_HOLDING = Host 与 Client 的 HeldItem 权威漂移——Host 已是 Empty，
         // Client 若仍粘着 stale cursor 必须清，否则打不开容器 + 无限 NOT_HOLDING 循环（永久软锁）。

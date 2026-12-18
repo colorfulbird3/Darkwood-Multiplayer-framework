@@ -14,6 +14,7 @@ public static class WorldActions
     public static void RegisterAll(ActionSyncManager manager)
     {
         manager?.Register(new GeneratorToggleAction());
+        manager?.Register(new ConstructAction());
         manager?.Register(new DoorToggleAction());
         manager?.Register(new LampToggleAction());
     }

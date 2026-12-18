@@ -18,6 +18,7 @@ public sealed class ActionSyncManager
     /// <summary>ActionKey 分配表（新动作在此登记）。</summary>
     public static class Keys
     {
+        public const byte Construct = 4;
         public const byte GeneratorToggle = 1; // A1：发电机 on/off（Replay = 原版 turnOn/turnOff，本地电源给灯供电）
         public const byte DoorToggle = 2;      // A4：门开/关（Replay = 原版 openClose）
         public const byte LampToggle = 3;      // 灯开关（Item.activate / isOn）即时镜像
@@ -70,6 +71,7 @@ public sealed class ActionSyncManager
         var dedupKey = (message.EntityValue, message.Persistent, message.ActionKey, message.Tick);
         if (recent.Contains(dedupKey)) return true; // 重复/重放
         Remember(dedupKey);
+        if (message.ActionKey == Keys.Construct && message.ActorId == runtime.LocalPeerId) return true;
         if (!actions.TryGetValue(message.ActionKey, out var action))
         {
             // 未注册 key：不视为错误（新 Host 可能比旧 Client 新），等 State 兜底。

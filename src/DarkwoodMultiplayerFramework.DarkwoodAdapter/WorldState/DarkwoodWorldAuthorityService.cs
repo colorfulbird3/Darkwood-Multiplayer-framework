@@ -49,7 +49,7 @@ public sealed class DarkwoodWorldAuthorityService
                 // P0-4：远端 HeldItem —— 只读 resolve（不扣），commit 阶段才扣。
                 if (!runtime.TryGetHeldItem(peer, out var held) || held.IsEmpty) { reject(peer, request, "NOT_HOLDING", 0); return null; }
                 var take = Math.Max(1, Math.Min(payload.Amount, held.Amount));
-                item = new InvItemClass(held.Type, held.Durability, take, (InvItem.ModifierQuality)held.Quality, held.Recipe);
+                item = DarkwoodInventoryAdapter.Restore(held.Type, held.Durability, take, (InvItem.ModifierQuality)held.Quality, held.Recipe);
                 resolvedHeld = held;
             }
         }
@@ -83,7 +83,7 @@ public sealed class DarkwoodWorldAuthorityService
             // 远端玩家：Host 侧权威 shadow（客户端不传物品属性，Host 自己读）
             if (!runtime.Players.TryGetInventory(peer, out var shadow)) { reject(peer, request, "PLAYER_INVENTORY_MISSING", 0); return null; }
             if (!shadow.TryPeek(payload.FromHotbar, payload.SlotIndex, payload.Amount, out var source)) { reject(peer, request, "PLAYER_SLOT_EMPTY", 0); return null; }
-            item = new InvItemClass(source.Type, source.Durability, source.Amount, (InvItem.ModifierQuality)source.Quality, source.Recipe);
+            item = DarkwoodInventoryAdapter.Restore(source.Type, source.Durability, source.Amount, (InvItem.ModifierQuality)source.Quality, source.Recipe);
         }
 
         var position = new Vector3(payload.X, payload.Y, payload.Z);
@@ -229,7 +229,7 @@ public sealed class DarkwoodWorldAuthorityService
             if (dropped.slots.Count == 0) dropped.addSlot();
             var slot = dropped.slots[0];
             slot.inventory = dropped;
-            slot.createItem(itemType, amount, durability, (InvItem.ModifierQuality)quality, recipe);
+            slot.createItem(DarkwoodInventoryAdapter.Restore(itemType, durability, amount, (InvItem.ModifierQuality)quality, recipe));
             global::Core.addToSaveable(go, true);
             if (Singleton<WorldGrid>.Instance != null) Singleton<WorldGrid>.Instance.registerToNode(go);
             try { var rb = go.GetComponent<Rigidbody>(); if (rb != null) rb.velocity = Quaternion.Euler(0f, UnityEngine.Random.Range(-40f, 40f), 0f) * Vector3.up * UnityEngine.Random.Range(50f, 100f); } catch (Exception) { }

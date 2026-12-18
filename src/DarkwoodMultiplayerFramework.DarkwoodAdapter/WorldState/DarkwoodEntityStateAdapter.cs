@@ -34,6 +34,8 @@ public static class DarkwoodEntityStateAdapter
         else if (c is Item item)
         {
             if (item.draggable) b = DarkwoodAdapterRuntime.Instance?.DragHolder(item) ?? 0;
+            else if (item.TryGetComponent<Feeder>(out var well) && well.isEnabled)
+                b = well.Active ? 2 : 1;
             h = item.health; a = item.invItemAmount; f = Flags(item.destroyed, item.isOn, item.hasPower, item.searched, item.gameObject.activeSelf);
         }
         if ((c is Item || c is Door) && c.TryGetComponent<Padlock>(out var padlock))
@@ -85,6 +87,14 @@ public static class DarkwoodEntityStateAdapter
                 if (!item.beingDragged) MoveFurniture(item, p, q);
             }
             else if (immediate) item.transform.SetPositionAndRotation(p, q);
+            // A guest joining after the construction event also needs the
+            // usable well. Never replay the builder's ingredient consumption.
+            if (!item.draggable && s.StateB > 0 && item.TryGetComponent<Feeder>(out var well))
+            {
+                if (!well.isEnabled) well.enable();
+                if (s.StateB == 1 && well.Active) well.makeInactive();
+                else if (s.StateB == 2 && !well.Active) well.makeActive();
+            }
             item.gameObject.SetActive(Flag(s.Flags, 4));
             // 灯链路详查：受电灯 hasPower/isOn 变化与 ItemLight 实际点亮状态（客户端灯问题定位）。
             if ((item.hasPower != oldPower || item.isOn != oldOn) && IsLikelyLamp(item.name))

@@ -177,11 +177,27 @@ internal static class DarkwoodContainerDragDestinationPatch
         yield return AccessTools.Method(typeof(InvSlot), nameof(InvSlot.swapItems), Type.EmptyTypes);
     }
 
-    private static bool Prefix(InvSlot __instance, out Inventory? __state)
+    private static bool Prefix(InvSlot __instance, MethodBase __originalMethod, out Inventory? __state)
     {
         // 记录拖拽来源（可能是共享容器），执行后来源容器状态可能已变化，需一并上报。
         var picked = Singleton<Controller>.Instance?.pickedUpItem;
         __state = picked?.slot?.inventory;
+        // A remote update can populate the destination between hover and click.
+        // Vanilla placeItem writes unconditionally and orphans the previous icon.
+        var runtime = DarkwoodAdapterRuntime.Instance;
+        if (runtime != null && runtime.IsPartyLocation && picked != null && !InvItemClass.isNull(picked))
+        {
+            var dest = __instance.invItem;
+            var op = __originalMethod.Name;
+            if (op == nameof(InvSlot.placeItem) || op == nameof(InvSlot.controllerPlaceItem))
+                return InvItemClass.isNull(dest) || ReferenceEquals(dest, picked);
+            if (op == nameof(InvSlot.addToItem))
+                return !InvItemClass.isNull(dest) && dest.type == picked.type && dest.isRecipe == picked.isRecipe &&
+                    dest.modifierQuality == picked.modifierQuality;
+            if (op == nameof(InvSlot.swapItems) && picked.slot != null)
+                return !InvItemClass.isNull(dest) && (InvItemClass.isNull(picked.slot.invItem) ||
+                    ReferenceEquals(picked.slot.invItem, picked));
+        }
         // v0.9：不再维护网络 HeldItem/Cursor——本地原版 placeItem/swapItems 直接执行，
         // 执行后由 Postfix 标记 dirty（目标槽 + 来源容器）统一快照上报。
         return true;

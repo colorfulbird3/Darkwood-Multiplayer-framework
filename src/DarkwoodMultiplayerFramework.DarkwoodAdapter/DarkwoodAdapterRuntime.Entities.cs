@@ -228,7 +228,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if(!shadow.TopologyReady){RejectAction(peer,request,"PLAYER_INVENTORY_NOT_READY",0);return;}
         // P0-C：place-validate 完整诊断（target 是否在真实 capacity 内由 PlaceAt 正确判定）。
         log?.LogInfo($"[HELD] place-validate peer={peer} target={(payload.FromHotbar?"hotbar":"playerInv")}:{payload.TargetSlot} backpackCount={shadow.BackpackCountOut} hotbarCount={shadow.HotbarCountOut} backpackCapacity={shadow.BackpackCapacity} hotbarCapacity={shadow.HotbarCapacity} heldType={held.Type} heldAmount={held.Amount}");
-        var item=new InvItemClass(held.Type,held.Durability,held.Amount,(InvItem.ModifierQuality)held.Quality,held.Recipe);
+        var item=DarkwoodInventoryAdapter.Restore(held.Type,held.Durability,held.Amount,(InvItem.ModifierQuality)held.Quality,held.Recipe);
         var place=shadow.PlaceAt(payload.FromHotbar,payload.TargetSlot,item);
         if(place!=DarkwoodPlayerInventoryShadow.HeldPlaceResult.Placed&&place!=DarkwoodPlayerInventoryShadow.HeldPlaceResult.Stacked)
         { RejectAction(peer,request,place==DarkwoodPlayerInventoryShadow.HeldPlaceResult.Occupied?"SLOT_OCCUPIED":"INVALID_TARGET_SLOT",0);
@@ -265,11 +265,25 @@ public sealed partial class DarkwoodAdapterRuntime
         // 与客户端拦截一致用 GetComponentInChildren 解析，避免 NOT_STATE_OBJECT 误拒。
         var generator = comp.GetComponent<Generator>() ?? comp.GetComponentInChildren<Generator>(true);
         // 类型化原版执行（禁字符串分发；Host 是唯一 authority）：
-        if (generator != null)
+        if (payload.Interaction.StartsWith("build/", StringComparison.Ordinal))
+        {
+            if (!byte.TryParse(payload.Interaction.Substring(6), out var option) || !ConstructAction.Apply(comp, option))
+            { RejectAction(peer, request, "INVALID_BUILD", 0); return; }
+            BroadcastAction(id, DarkwoodMultiplayerFramework.DarkwoodAdapter.Actions.ActionSyncManager.Keys.Construct, option, peer);
+            BroadcastStateNow(id);
+        }
+        else if (generator != null && payload.Interaction == "fuel")
+        {
+            if (generator.fuel < generator.maxFuel) generator.addFuel(1f);
+            BroadcastStateNow(id);
+        }
+        else if (generator != null)
         {
             var g = generator;
             // v0.9.2 P0-11：hostBefore/hostAfter/broadcastRevision 区分 old state vs requested outcome
             var hostBefore = g.isOn;
+            if (!g.isOn && g.fuel <= 0f && (payload.Interaction == "toggle" || payload.Interaction == "on"))
+            { BroadcastStateNow(id); RejectAction(peer, request, "GENERATOR_EMPTY", 0); return; }
             if (payload.Interaction == "toggle") { if (g.isOn) g.turnOff(); else g.turnOn(); }
             else if (payload.Interaction == "on") { if (!g.isOn) g.turnOn(); }
             else if (payload.Interaction == "off") { if (g.isOn) g.turnOff(); }
@@ -726,6 +740,9 @@ public sealed partial class DarkwoodAdapterRuntime
         bool haveDirty;
         lock (containerDirty) haveDirty = inventoryDirty || containerDirty.Count > 0;
         if (!haveDirty) return;
+        // The picked-up item temporarily belongs to neither slot. Commit only
+        // after placement, return or drop, never the transient missing item.
+        if (!InvItemClass.isNull(Singleton<Controller>.Instance?.pickedUpItem)) return;
         // v0.9.2 P0-1/P0-5/P0-6/P0-7：客户端走单一原子事务路径：
         //   纯 PlayerInventory  → InventoryCommit
         //   涉及 shared container → InventoryTransactionCommit（一条消息原子提交 player + N containers）
@@ -812,7 +829,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if (payload.SlotIndex < 0 || payload.SlotIndex >= container.slots.Count) { RejectAction(peer, request, "INVALID_TARGET_SLOT", 0); return; }
         var slot = container.slots[payload.SlotIndex];
         var before = (slot.invItem != null && !InvItemClass.isNull(slot.invItem)) ? $"{slot.invItem.type} x{slot.invItem.amount}" : "空";
-        var incoming = new InvItemClass(held.Type, held.Durability, held.Amount, (InvItem.ModifierQuality)held.Quality, held.Recipe);
+        var incoming = DarkwoodInventoryAdapter.Restore(held.Type, held.Durability, held.Amount, (InvItem.ModifierQuality)held.Quality, held.Recipe);
         if (held.Ammo > 0) incoming.ammo = held.Ammo;
         string resultKind;
         var heldAfter = new HeldItemStatePayload(string.Empty, 0, 0f, 0, false);
@@ -899,7 +916,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if(!Players.TryGetInventory(peer,out var shadow)){RejectAction(peer,request,"PLAYER_INVENTORY_MISSING",0);return;}
         if(!shadow.TryPeek(payload.Hotbar,payload.SlotIndex,payload.Amount,out var source)){RejectAction(peer,request,"PLAYER_SLOT_EMPTY",0);return;}
         if(!shadow.Remove(payload.Hotbar,payload.SlotIndex,payload.Amount)){RejectAction(peer,request,"INSUFFICIENT_AMOUNT",0);return;}
-        var item=new InvItemClass(source.Type,source.Durability,source.Amount,(InvItem.ModifierQuality)source.Quality,source.Recipe);
+        var item=DarkwoodInventoryAdapter.Restore(source.Type,source.Durability,source.Amount,(InvItem.ModifierQuality)source.Quality,source.Recipe);
         // 放入容器目标槽（同类堆叠，否则覆盖空槽）
         var targetSlot=payload.DestinationSlotIndex;
         if(targetSlot<0||targetSlot>=container.slots.Count){targetSlot=0;}
@@ -950,7 +967,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if(!shadow.TryPeek(attack.FromHotbar,attack.SlotIndex,-1,out var weapon)){RejectAction(peer,request,"PLAYER_SLOT_EMPTY",0);return;}
         // Damage is derived from the HOST's game data for the shadow weapon type; the client never sends damage values.
         InvItemClass weaponClass;
-        try{weaponClass=new InvItemClass(weapon.Type,weapon.Durability,weapon.Amount,(InvItem.ModifierQuality)weapon.Quality,weapon.Recipe);}
+        try{weaponClass=DarkwoodInventoryAdapter.Restore(weapon.Type,weapon.Durability,weapon.Amount,(InvItem.ModifierQuality)weapon.Quality,weapon.Recipe);}
         catch(Exception){RejectAction(peer,request,"UNKNOWN_ITEM_TYPE",0);return;}
         if(weaponClass==null||weaponClass.baseClass==null||!weaponClass.baseClass.isMelee){RejectAction(peer,request,"NOT_MELEE",0);return;}
         var special=attack.AttackKind==2;
@@ -962,7 +979,7 @@ public sealed partial class DarkwoodAdapterRuntime
         if(dir.sqrMagnitude<0.0001f)dir=Vector3.forward;else dir.Normalize();
         var target=Combat.ResolveMeleeTarget(pose,dir);
         if(target!=null)Combat.ApplyMeleeDamage(target,Combat.GetAttackAnchor(peer,pose).transform,damage,barricadeDamage,weaponClass.baseClass.canCutInHalf);
-        if(durabilityDrain>0)shadow.DrainDurability(attack.FromHotbar,attack.SlotIndex,durabilityDrain);
+        if(target!=null && durabilityDrain>0)shadow.DrainDurability(attack.FromHotbar,attack.SlotIndex,durabilityDrain);
         ulong resultValue=0;var resultPersistent=false;
         if(target!=null&&replication.TryGetId(target,out var hitId)){resultValue=hitId.Value;resultPersistent=hitId.IsPersistent;}
         var result=new ActionResultMessage(request.RequestId,request.Kind,resultValue,resultPersistent,0,ReplicationProtocolCodec.Encode(shadow.CaptureState(peer)));
