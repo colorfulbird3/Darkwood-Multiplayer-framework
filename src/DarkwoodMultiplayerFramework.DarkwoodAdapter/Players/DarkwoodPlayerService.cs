@@ -40,7 +40,8 @@ public sealed class DarkwoodPlayerService
         if (guestProfiles != null) record = guestProfiles.Resolve(runtime.HostSaveToken(), key, day, hostPosition, out spawn);
         // A guest loading a save inside a room must not be moved back to the
         // chapter spawn while the game still regards the room as active.
-        spawn = Singleton<OutsideLocations>.Instance?.playerInOutsideLocation == true
+        spawn = Singleton<Dreams>.Instance?.dreaming == true ||
+                Singleton<OutsideLocations>.Instance?.playerInOutsideLocation == true
             ? hostPosition : runtime.DefaultSpawnPoint();
         var shadow = DarkwoodPlayerInventoryShadow.FromRecord(record, message => runtime.log?.LogWarning(message));
         if (record.JoinCount == 1) shadow.AddStarterKit(guestProfiles?.KitForDay(day), message => runtime.log?.LogWarning(message));

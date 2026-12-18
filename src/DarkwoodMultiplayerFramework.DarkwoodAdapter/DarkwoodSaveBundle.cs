@@ -21,10 +21,44 @@ public static class DarkwoodSaveBundle
         if(!list.Any(x=>x.Key.EndsWith("sav.dat",StringComparison.OrdinalIgnoreCase))||!list.Any(x=>x.Key.EndsWith("savs.dat",StringComparison.OrdinalIgnoreCase)))throw new FileNotFoundException("Active profile save files are missing.");
         using var output=new MemoryStream();using(var gzip=new GZipStream(output,CompressionLevel.Optimal,true))using(var writer=new BinaryWriter(gzip,Encoding.UTF8,true)){writer.Write(Magic);writer.Write(Schema);writer.Write(profileId);writer.Write(list.Count);foreach(var file in list){writer.Write(file.Key.Replace('\\','/'));writer.Write(file.Value.Length);writer.Write(file.Value);}}return output.ToArray();
     }
+    // Only the network copy may be changed. A -1 location ID is a placeholder,
+    // not a loaded room. Let vanilla rebuild it before the registry scan.
+    private static byte[] RestoreGuestRoom(byte[] data, string room)
+    {
+        if (room != "dream_tutorial_00" && room != "dream_tutorial_01") return data;
+        using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(Encoding.UTF8.GetString(data).TrimStart('\uFEFF')));
+        reader.DateParseHandling = Newtonsoft.Json.DateParseHandling.None;
+        var save = Newtonsoft.Json.Linq.JObject.Load(reader);
+        var dream = save["drS"];
+        var outside = save["outS"];
+        if (dream == null || outside == null || (bool?)dream["wantToDream"] != false ||
+            (string?)outside["currentLocationName"] != room ||
+            !(outside["spawnedLocationsKeys"] is Newtonsoft.Json.Linq.JArray keys) ||
+            !(outside["spawnedLocationsValuesIDs"] is Newtonsoft.Json.Linq.JArray ids) ||
+            keys.Count != ids.Count || (int?)outside["actualSpawnedLocationsCount"] != keys.Count) return data;
+        var index = keys.ToList().FindIndex(k => (string?)k == room);
+        if (index < 0 || (int?)ids[index] != -1) return data;
+        keys.RemoveAt(index);
+        ids.RemoveAt(index);
+        outside["actualSpawnedLocationsCount"] = keys.Count;
+        outside["currentLocationName"] = "";
+        dream["wantToDream"] = true;
+        dream["dreamName"] = room;
+        UnityEngine.Debug.Log("[JOIN] Restoring guest room " + room);
+        return Encoding.UTF8.GetBytes(save.ToString(Newtonsoft.Json.Formatting.None));
+    }
+
     private static byte[] StripGraphs(string relative,byte[] data)
     {
         var normalized=relative.Replace('/','\\');
         var name=Path.GetFileName(normalized);
+        if (name.Equals("sav.dat", StringComparison.OrdinalIgnoreCase))
+        {
+            var dreams = Singleton<Dreams>.Instance;
+            if (dreams != null && dreams.dreaming && dreams.preset != null &&
+                !dreams.switchingDream && !dreams.wantToDream)
+                return RestoreGuestRoom(data, dreams.preset.name);
+        }
         if(!name.Equals("savs.dat",StringComparison.OrdinalIgnoreCase)&&!name.Equals("savs.dat_bak",StringComparison.OrdinalIgnoreCase))return data;
         var text=Encoding.UTF8.GetString(data);
         // 保护：graph 字段缺失或出现次数不是 1（未来存档 schema 变化）→ 原样传输，
