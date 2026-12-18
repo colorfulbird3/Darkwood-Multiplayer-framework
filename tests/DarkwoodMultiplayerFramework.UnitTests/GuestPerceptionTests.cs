@@ -6,6 +6,28 @@ namespace DarkwoodMultiplayerFramework.UnitTests;
 
 public class GuestPerceptionTests
 {
+    [Fact]
+    public void VisibleGuestCompetesWithTheHostByDistance()
+    {
+        Assert.True(GuestPerception.PreferGuest(80 * 80, 350 * 350, true, false));
+        Assert.False(GuestPerception.PreferGuest(300 * 300, 60 * 60, true, false));
+        Assert.False(GuestPerception.PreferGuest(25, 25, true, false));
+        Assert.True(GuestPerception.PreferGuest(25, 16, true, true));
+        Assert.True(GuestPerception.PreferGuest(25, 16, false, false));
+        Assert.False(GuestPerception.PreferGuest(float.PositiveInfinity, 16, false, false));
+    }
+
+    [Fact]
+    public void SwingNeedsFreshVisibleOverlapAndOnlyHitsOnce()
+    {
+        Assert.True(GuestPerception.CanMeleeHit(true,true,false,false,false,.1f));
+        Assert.False(GuestPerception.CanMeleeHit(false,true,false,false,false,.1f));
+        Assert.False(GuestPerception.CanMeleeHit(true,false,false,false,false,.1f));
+        Assert.False(GuestPerception.CanMeleeHit(true,true,true,false,false,.1f));
+        Assert.False(GuestPerception.CanMeleeHit(true,true,false,true,false,.1f));
+        Assert.False(GuestPerception.CanMeleeHit(true,true,false,false,true,.1f));
+        Assert.False(GuestPerception.CanMeleeHit(true,true,false,false,false,1.6f));
+    }
     [Theory]
     [InlineData(100,true,false,false,1,Seen.Visible)]
     [InlineData(110,true,false,false,1,Seen.None)]

@@ -12,7 +12,7 @@ namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 /// 所有权拆分：战斗服务——拥有血量 / 倒地 / 怪物伤害 / 攻击锚点 / 无敌时间 / 营救会话。
 /// 所有 Combat/Rescue 状态从 Runtime 迁入；外部只能通过公开方法交互。
 /// </summary>
-public sealed class DarkwoodCombatService
+public sealed partial class DarkwoodCombatService
 {
     private readonly IMultiplayerRuntimeHost runtime;
 
@@ -23,7 +23,6 @@ public sealed class DarkwoodCombatService
     private readonly Dictionary<int, float> nextGuestHitAllowed = new Dictionary<int, float>();
     private bool hostDownedLocal;
     private bool allDownedHandled;
-    private float nextMonsterDamageScan;
     private float nextHealthHeartbeat;
     private float lastBroadcastHostHealth = float.MaxValue;
 
@@ -44,12 +43,10 @@ public sealed class DarkwoodCombatService
     private RescueProgressMessage lastRescueProgress;
 
     // ── 常量 ──
-    private const float MonsterDamageScanInterval = 0.25f;
     private const float MonsterHitCooldown = 0.5f;
-    private const float MonsterReach = 1.6f;
     private const float ReviveInvulnerableSeconds = 3f;
     private const float PostDownedEndingDelay = 2f;
-    private const float MeleeReach = 1.6f;
+    private const float MeleeReach = 100f; // Native sensors spawn 50 world units ahead.
     private const float MeleeConeDot = 0.3f;
 
     internal DarkwoodCombatService(IMultiplayerRuntimeHost runtime) => this.runtime = runtime;
@@ -129,8 +126,6 @@ public sealed class DarkwoodCombatService
             CancelRescue();
             return;
         }
-        ScanGuestPerception();
-        ScanMonsterDamage();
         SyncHostHealth();
         TickRescue();
         ExpireLocalInvulnerability();
@@ -151,82 +146,6 @@ public sealed class DarkwoodCombatService
     }
 
     // ── 血量心跳 / 怪物伤害 ──
-    private float nextObservation;
-    private static bool HostileToPlayer(Character c)
-    {
-        if (c == null || !c.alive || c.dying || !c.isActiveAndEnabled || c.dummy || c.fakeCharacter ||
-            c.enemyTypes == null || c.aggressiveness == Aggressiveness.neutral) return false;
-        foreach (var faction in c.enemyTypes)
-            if (faction != null && faction.faction == Faction.player && faction.attacks) return true;
-        return false;
-    }
-
-    // Investigate a position only. The render-only avatar is not a vanilla CharBase:
-    // passing its Transform to beAlerted would break native target checks.
-    private void ScanGuestPerception()
-    {
-        if (runtime.ReadyPeers.Count == 0 || Time.time < nextObservation) return;
-        nextObservation = Time.time + .4f;
-        var peers = runtime.ReadyPeers.ToArray();
-        foreach (var entry in runtime.Replication.AllEntities)
-        {
-            if (!(entry.Value is Character c) || !HostileToPlayer(c) || c.target != null || c.superTarget != null ||
-                c.immobile || c.attacking || c.inBearTrap || c.eating || c.AIpath == null || !c.AIpath.enabled ||
-                c.behaviour == Character.Behaviour.escaping || c.behaviour == Character.Behaviour.following) continue;
-            var best = GuestObservation.None;
-            var distance = float.PositiveInfinity;
-            var selected = -1;
-            var position = Vector3.zero;
-            var vision = c.farViewDistance * c.aniSightRangeModifier;
-            var hearing = c.deaf ? 0 : c.nearViewDistance;
-            foreach (var peer in peers)
-            {
-                if (!runtime.Players.RemotePlayers.TryObserve(peer, out var avatar, out var flags, out var age)) continue;
-                var sq = (avatar.position - c.transform.position).sqrMagnitude;
-                var seen = !c.sleeping && sq <= vision * vision && c.isEnemyInSight(avatar.position)
-                    && global::Core.canSee(c.transform, avatar);
-                var observed = GuestPerception.Evaluate(sq, vision, hearing, seen, (flags & PlayerPoseFlags.Running) != 0,
-                    peerDowned.TryGetValue(peer, out var down) && down, age);
-                if (!GuestPerception.Prefer(observed, sq, peer, best, distance, selected)) continue;
-                selected = peer; best = observed; position = avatar.position; distance = sq;
-            }
-            if (best == GuestObservation.Footsteps) c.heardSound(position, hearing, false, 1f);
-            if (best != GuestObservation.Visible || c.aggressiveness != Aggressiveness.attackOnSight) continue;
-            c.lastKnownTargetPosition = position;
-            c.AIpath.setTarget(position);
-            if (distance > MonsterReach * MonsterReach && c.behaviour != Character.Behaviour.running)
-                c.setBehaviour(Character.Behaviour.running);
-        }
-    }
-
-    private void ScanMonsterDamage()
-    {
-        if (!runtime.Session.IsHost || runtime.ReadyPeers.Count == 0 || Time.unscaledTime < nextMonsterDamageScan) return;
-        nextMonsterDamageScan = Time.unscaledTime + MonsterDamageScanInterval;
-        foreach (var pair in runtime.Replication.AllEntities)
-        {
-            var monster = pair.Value as Character;
-            if (monster == null || !HostileToPlayer(monster) || monster.sleeping || monster.inBearTrap) continue;
-            var monsterPosition = monster.transform.position;
-            foreach (var peer in runtime.ReadyPeers.ToArray())
-            {
-                if (peerDowned.TryGetValue(peer, out var downed) && downed) continue;
-                if (!runtime.Players.TryGetRemotePosition(peer, out var guestPosition)) continue;
-                if (SqrDistance(monsterPosition, guestPosition) > MonsterReach * MonsterReach) continue;
-                if (!runtime.Players.RemotePlayers.TryObserve(peer, out var avatar, out _, out _) ||
-                    !global::Core.canSee(monster.transform, avatar)) continue;
-                if (Time.unscaledTime < (nextGuestHitAllowed.TryGetValue(peer, out var allowed) ? allowed : 0f)) continue;
-                nextGuestHitAllowed[peer] = Time.unscaledTime + MonsterHitCooldown;
-                var monsterDamage = monster.sensorTypes != null && monster.sensorTypes.Count > 0 ? Mathf.Max(1, monster.sensorTypes[0].damage) : 5;
-                var health = Mathf.Max(0f, peerHealths.TryGetValue(peer, out var current) ? current : 100f) - monsterDamage;
-                peerHealths[peer] = health;
-                var maxHealth = PeerMaxHealth(peer);
-                if (health <= 0f) DownGuest(peer);
-                else BroadcastHealth(peer, health, maxHealth, false);
-            }
-        }
-    }
-
     private void SyncHostHealth()
     {
         if (!runtime.Session.IsHost || runtime.ReadyPeers.Count == 0) return;
@@ -531,6 +450,7 @@ public sealed class DarkwoodCombatService
         foreach (var pair in runtime.Replication.AllEntities)
         {
             var c = pair.Value; if (c == null) continue;
+            if (!c.gameObject.activeInHierarchy) continue;
             var p = c.transform.position;
             var dx = p.x - pose.x; var dy = p.y - pose.y; var dz = p.z - pose.z;
             var distSq = dx * dx + dy * dy + dz * dz;
@@ -543,6 +463,9 @@ public sealed class DarkwoodCombatService
             else if (c is Door door) { if (door.destroyed || !door.gameObject.activeSelf) continue; }
             else if (c is Window window) { if (!window.gameObject.activeSelf) continue; }
             else continue;
+            if (c is Item prop && !prop.destructible) continue;
+            if (Physics.Linecast(pose, p, out var obstacle, 16809985) &&
+                obstacle.transform != c.transform && !obstacle.transform.IsChildOf(c.transform)) continue;
             var score = distSq - dot * 0.5f;
             if (score < bestScore) { bestScore = score; best = c; }
         }
@@ -562,18 +485,15 @@ public sealed class DarkwoodCombatService
     }
 
     // ── 工具 ──
-    private static float SqrDistance(Vector3 a, Vector3 b) { var dx = a.x - b.x; var dy = a.y - b.y; var dz = a.z - b.z; return dx * dx + dy * dy + dz * dz; }
-
     public void Reset()
     {
-        nextObservation = 0;
         peerHealths.Clear(); peerMaxHealths.Clear(); peerDowned.Clear(); nextGuestHitAllowed.Clear(); nextAttackAllowed.Clear();
         foreach (var anchor in remoteAttackAnchors.Values) if (anchor != null) UnityEngine.Object.Destroy(anchor);
         remoteAttackAnchors.Clear();
         EndRescueProtection();
         localDownConfirmed = false;
         activeRescue = null; hostDownedLocal = false; allDownedHandled = false;
-        nextMonsterDamageScan = 0f; nextHealthHeartbeat = 0f; lastBroadcastHostHealth = float.MaxValue;
+        nextHealthHeartbeat = 0f; lastBroadcastHostHealth = float.MaxValue;
         waitingForUprightPose.Clear();
         nextRescueBroadcast = nextPulse = lastProgressAt = 0f;
         localHold = false;

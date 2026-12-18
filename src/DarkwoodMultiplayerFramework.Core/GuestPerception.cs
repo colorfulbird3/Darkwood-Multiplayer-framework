@@ -15,6 +15,16 @@ public static class GuestPerception
         return GuestObservation.None;
     }
 
+    // A defensive animal warns at a distance. Preserve the game's near/far
+    // distinction and avoid oscillating when two players are equally close.
+    public static bool PreferGuest(float guestSquared, float currentSquared, bool currentVisible, bool currentDown)
+        => guestSquared >= 0 && guestSquared < float.PositiveInfinity &&
+           (currentDown || !currentVisible || guestSquared < currentSquared);
+
+    public static bool CanMeleeHit(bool overlapped, bool lineOfSight, bool downed, bool protectedNow,
+        bool alreadyHit, float age) => overlapped && lineOfSight && !downed && !protectedNow &&
+        !alreadyHit && age >= 0 && age <= 1.5f;
+
     public static bool Prefer(GuestObservation candidate, float distance, int peer, GuestObservation current,
         float bestDistance, int currentPeer) => candidate != GuestObservation.None &&
         (candidate > current || (candidate == current && (distance < bestDistance ||
