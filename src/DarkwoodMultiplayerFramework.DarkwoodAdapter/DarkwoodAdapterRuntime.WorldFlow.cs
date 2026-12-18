@@ -225,6 +225,7 @@ public sealed partial class DarkwoodAdapterRuntime
         ReleaseFlowPause();
         ResetEntry(true);
         flow.Reset(); flowSequence.Clear(); chapterPeers.Clear();
+        guestDrags.Clear(); localDrag = null;
         hostPause = applyingDreamExit = forceChapterSave = false;
         dreamElapsed = menuReadySince = 0;
         startedDreamCommand = 0;
@@ -239,6 +240,7 @@ public sealed partial class DarkwoodAdapterRuntime
             Players.PersistGuestProfile(peer);
             outgoing.Remove(peer);
             chapterPeers.Add(peer);
+            guestDrags.Remove(peer);
             readyPeers.Remove(peer);
             flowSequence.Remove(peer);
             Combat.OnPeerDisconnected(peer);

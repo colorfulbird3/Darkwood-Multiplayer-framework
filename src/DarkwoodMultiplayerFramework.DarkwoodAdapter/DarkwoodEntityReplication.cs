@@ -205,7 +205,7 @@ public sealed class DarkwoodEntityReplication
             {
                 var known = last.TryGetValue(id, out var old);
                 var state = CaptureState(id, pair.Value, known ? old.Revision + 1 : NextRevision(id));
-                if (IsStateThrottled(state.Payloads)) lastStateSync[id] = Time.unscaledTime;
+                if (!(pair.Value is Item item && item.draggable) && IsStateThrottled(state.Payloads)) lastStateSync[id] = Time.unscaledTime;
                 if (known && !Changed(old, state)) continue;
                 result.Add(state);
                 last[id] = state;

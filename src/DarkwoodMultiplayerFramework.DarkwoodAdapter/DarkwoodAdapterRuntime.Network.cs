@@ -83,6 +83,7 @@ public sealed partial class DarkwoodAdapterRuntime
     private void OnPeerDisconnected(int connectionId)
     {
         chapterPeers.Remove(connectionId);
+        guestDrags.Remove(connectionId);
         flowSequence.Remove(connectionId);
         commitHandlers?.ReleasePeer(connectionId);
         Players.PersistGuestProfile(connectionId);

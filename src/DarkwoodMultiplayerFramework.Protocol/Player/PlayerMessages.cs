@@ -6,8 +6,9 @@ namespace DarkwoodMultiplayerFramework.Protocol;
 
 public readonly struct PlayerPoseMessage
 {
-    public PlayerPoseMessage(int playerId,uint sequence,string scene,float x,float y,float z,float qx,float qy,float qz,float qw,float maxHealth,byte flags,string torsoClip,int torsoFrame,string legsClip,int legsFrame)
-    { PlayerId=playerId;Sequence=sequence;Scene=scene??string.Empty;X=x;Y=y;Z=z;Qx=qx;Qy=qy;Qz=qz;Qw=qw;MaxHealth=maxHealth;Flags=flags;TorsoClip=torsoClip??string.Empty;TorsoFrame=torsoFrame;LegsClip=legsClip??string.Empty;LegsFrame=legsFrame; }
+    public PlayerPoseMessage(int playerId,uint sequence,string scene,float x,float y,float z,float qx,float qy,float qz,float qw,float maxHealth,byte flags,string torsoClip,int torsoFrame,string legsClip,int legsFrame, DraggedItemPose? drag = null)
+    { PlayerId=playerId;Sequence=sequence;Scene=scene??string.Empty;X=x;Y=y;Z=z;Qx=qx;Qy=qy;Qz=qz;Qw=qw;MaxHealth=maxHealth;Flags=flags;TorsoClip=torsoClip??string.Empty;TorsoFrame=torsoFrame;LegsClip=legsClip??string.Empty;LegsFrame=legsFrame; Drag=drag; }
+    public DraggedItemPose? Drag { get; }
     public int PlayerId {get;} public uint Sequence {get;} public string Scene {get;} public float X {get;} public float Y {get;} public float Z {get;} public float Qx {get;} public float Qy {get;} public float Qz {get;} public float Qw {get;}
     /// <summary>Sender's maximum health, used by the host for revive scaling (downed flag is bit 4 of Flags).</summary>
     public float MaxHealth {get;} public byte Flags {get;} public string TorsoClip {get;} public int TorsoFrame {get;} public string LegsClip {get;} public int LegsFrame {get;}

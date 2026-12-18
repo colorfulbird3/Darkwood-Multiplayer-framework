@@ -33,6 +33,7 @@ public static class DarkwoodEntityStateAdapter
         }
         else if (c is Item item)
         {
+            if (item.draggable) b = DarkwoodAdapterRuntime.Instance?.DragHolder(item) ?? 0;
             h = item.health; a = item.invItemAmount; f = Flags(item.destroyed, item.isOn, item.hasPower, item.searched, item.gameObject.activeSelf);
         }
         if ((c is Item || c is Door) && c.TryGetComponent<Padlock>(out var padlock))
@@ -74,7 +75,17 @@ public static class DarkwoodEntityStateAdapter
             // P0（World State Adapter）：幂等 isOn——禁止 switchMe()（toggle 语义会在重复包间反复翻转视觉）。
             // 直接赋值 + 原版 Item.Update 读状态驱动视觉；typed adapter（BearTrap 等）负责补充真实字段。
             item.isOn = Flag(s.Flags, 1);
-            if (immediate) { item.transform.position = p; item.transform.rotation = q; } item.gameObject.SetActive(Flag(s.Flags, 4));
+            if (item.draggable)
+            {
+                // Losing a simultaneous grab must release the local hinge before
+                // moving the body. An echo must never fight our own physics.
+                if (item.beingDragged && (item.destroyed || !Flag(s.Flags, 4) ||
+                    (s.StateB != 0 && s.StateB != DarkwoodAdapterRuntime.Instance?.LocalPeerId + 1)))
+                    item.stopDragging(force: true);
+                if (!item.beingDragged) MoveFurniture(item, p, q);
+            }
+            else if (immediate) item.transform.SetPositionAndRotation(p, q);
+            item.gameObject.SetActive(Flag(s.Flags, 4));
             // 灯链路详查：受电灯 hasPower/isOn 变化与 ItemLight 实际点亮状态（客户端灯问题定位）。
             if ((item.hasPower != oldPower || item.isOn != oldOn) && IsLikelyLamp(item.name))
             {
@@ -143,6 +154,21 @@ public static class DarkwoodEntityStateAdapter
     }
 
     public static byte Kind(Component c) => c is Character ? (byte)1 : c is Door ? (byte)2 : c is Window ? (byte)3 : c is Item ? (byte)4 : c is Inventory ? (byte)5 : (byte)0;
+    internal static void MoveFurniture(Item item, Vector3 position, Quaternion rotation)
+    {
+        if (item.TryGetComponent<Rigidbody>(out var body))
+        {
+            if (!body.isKinematic)
+            {
+                body.velocity = Vector3.zero;
+                body.angularVelocity = Vector3.zero;
+            }
+            body.position = position;
+            body.rotation = rotation;
+        }
+        item.transform.SetPositionAndRotation(position, rotation);
+    }
+
     private static bool IsLikelyLamp(string name)
     {
         if (string.IsNullOrEmpty(name)) return false;
