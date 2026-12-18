@@ -13,12 +13,16 @@ public sealed class DarkwoodEntityScanner
         var seen = new HashSet<int>();
         foreach (var root in UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects())
         {
+            // Loot preparation yields between batches. A chapter or dream transition
+            // may have destroyed entries from the original scene snapshot.
+            if (root == null) continue;
             if (root.name.StartsWith("RemotePlayer_", System.StringComparison.Ordinal) ||
                 root.name.StartsWith("DarkwoodMultiplayer", System.StringComparison.Ordinal))
                 continue;
 
             foreach (var component in root.GetComponentsInChildren<Component>(true))
             {
+                if (component == null) continue;
                 var isTarget = component is Character || component is Door || component is Window || component is Item || component is Inventory;
                 // P3 灯同步：独立 ItemLight（所在 GO 无任何 Item 祖先）也作为实体入网（Light typed schema 8 同步 on/亮度/断电）。
                 // 已是某个 Item 实体 owner 复合对象（同 GO/祖先有 Item）的 ItemLight 不再单开实体（防双注册）。
