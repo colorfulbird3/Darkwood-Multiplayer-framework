@@ -1,5 +1,7 @@
 # Darkwood Multiplayer Framework
 
+**作者 / Author** · [colorfulbird3](https://github.com/colorfulbird3)
+
 A multiplayer framework experiment for Darkwood.
 
 The [0.8.9.4-pre.2 prerelease](RELEASE-NOTES-0.8.9.4-pre.2.md) updates shared padlocks and reconnecting after visiting side areas. It includes [revival and group entry from pre.1](RELEASE-NOTES-0.8.9.4-pre.1.md). Everyone in the session needs the same build.
