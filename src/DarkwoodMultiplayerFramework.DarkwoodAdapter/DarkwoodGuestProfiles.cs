@@ -40,6 +40,7 @@ public sealed class DarkwoodGuestProfiles
         this.tier2Day = Math.Max(2, tier2Day);
         this.tier3Day = Math.Max(this.tier2Day + 1, tier3Day);
         root = Path.Combine(Paths.BepInExRootPath, ProfilesRootName);
+        if (GameContent.Nightmare) root = Path.Combine(root, "RN-1.1g");
         ParseKit(tier1Spec, tier1, "第一档");
         ParseKit(tier2Spec, tier2, "第二档");
         ParseKit(tier3Spec, tier3, "第三档");

@@ -54,6 +54,7 @@ public sealed class Plugin : BaseUnityPlugin
         runtimeObject = new GameObject("DarkwoodMultiplayerRebuiltAdapter");
         DontDestroyOnLoad(runtimeObject);
         var runtime = runtimeObject.AddComponent<DarkwoodAdapterRuntime>();
+        Logger.LogInfo("[DMF] Game content: " + (GameContent.Valid ? GameContent.Version : "incomplete or unreadable"));
         runtime.Initialize(Logger);
         runtime.Configure(Config);
         runtimeObject.AddComponent<DarkwoodMultiplayerPanel>();

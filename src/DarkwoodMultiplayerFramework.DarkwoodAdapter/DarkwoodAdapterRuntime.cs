@@ -226,7 +226,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     // v0.9.2 P0-BUILD-IDENTITY：握手携带 BuildIdentity（gitCommit/sourceFingerprint/dirty）
     private ProtocolIdentity Identity => new ProtocolIdentity(
         ProtocolVersions.Framework,
-        Application.version,
+        GameContent.Version,
         DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit,
         DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceFingerprint,
         DarkwoodMultiplayerFramework.Core.BuildIdentity.GitDirty,
@@ -236,6 +236,13 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
 
     public void StartHost()
     {
+        if (!GameContent.Valid)
+        {
+            Session.Error = sessionError = "GAME_CONTENT_INCOMPLETE";
+            SetState(ConnectionState.Failed);
+            log?.LogError(ConnectionErrors.Describe(sessionError, SessionPort));
+            return;
+        }
         // ★坏档安全拦截（远程真机事故）：本进程若曾作为客户端加载过主机世界（everLoadedDmfWorld），
         // Darkwood 的常驻单例（SaveManager/世界对象/profile）无法在进程内干净换档——继续开主机/存盘会把
         // 他人世界的数据写进本地存档（真机：两份存档互相污染并损坏）。此处直接拒绝并提示重启。
@@ -302,6 +309,13 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
 
     public void ConnectClient()
     {
+        if (!GameContent.Valid)
+        {
+            Session.Error = sessionError = "GAME_CONTENT_INCOMPLETE";
+            SetState(ConnectionState.Failed);
+            log?.LogError(ConnectionErrors.Describe(sessionError, SessionPort));
+            return;
+        }
         if (clientSession != null && (clientSession.Session.Lifecycle.State == ConnectionState.SaveTransfer
             || clientSession.Session.Lifecycle.State == ConnectionState.LoadingSave
             || clientSession.Session.Lifecycle.State == ConnectionState.BuildingRegistry

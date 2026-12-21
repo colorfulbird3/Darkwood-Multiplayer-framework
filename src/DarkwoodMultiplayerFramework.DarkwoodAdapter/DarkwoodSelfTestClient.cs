@@ -120,6 +120,7 @@ public sealed class DarkwoodSelfTestClient : MonoBehaviour
     /// <summary>启动自测客户端（连接本机主机回环）。若在主菜单，先自动读档进入主机世界。</summary>
     public void Begin(string host, int port, string identity)
     {
+        if (!GameContent.Valid) { SelfTestLog(ConnectionErrors.Describe("GAME_CONTENT_INCOMPLETE", port)); return; }
         if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name == "Darkwood")
         {
             SelfTestLog("当前在主菜单：自动读档进入主机世界（等待主机 READY 后自动启动回环连接）……");
@@ -140,7 +141,7 @@ public sealed class DarkwoodSelfTestClient : MonoBehaviour
         saveAssembler = null; snapshotAssembler = null;
         try
         {
-            session = new ClientHandshakeSession(new TelepathyClientTransport(DarkwoodAdapterRuntime.Instance?.TelepathyPath ?? "BepInEx/plugins/Telepathy.dll"), new ProtocolIdentity(ProtocolVersions.Framework, Application.version, DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit, DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceFingerprint, DarkwoodMultiplayerFramework.Core.BuildIdentity.GitDirty, DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceHash));
+            session = new ClientHandshakeSession(new TelepathyClientTransport(DarkwoodAdapterRuntime.Instance?.TelepathyPath ?? "BepInEx/plugins/Telepathy.dll"), new ProtocolIdentity(ProtocolVersions.Framework, GameContent.Version, DarkwoodMultiplayerFramework.Core.BuildIdentity.GitCommit, DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceFingerprint, DarkwoodMultiplayerFramework.Core.BuildIdentity.GitDirty, DarkwoodMultiplayerFramework.Core.BuildIdentity.SourceHash));
             session.HandshakeSucceeded += OnHandshakeSucceeded;
             session.HandshakeFailed += error => SelfTestLog($"✗ 握手失败：{error}");
             session.MessageReceived += OnMessage;
