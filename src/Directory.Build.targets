@@ -9,5 +9,11 @@
     <Exec Command="python &quot;$(MSBuildThisFileDirectory)tools\dmf-build-identity.py&quot;"
           ContinueOnError="false"
           IgnoreExitCode="false" />
+    <!-- The SDK glob runs before this target. Include the generated file exactly
+         once on both the first build of a clone and subsequent builds. -->
+    <ItemGroup>
+      <Compile Remove="BuildIdentity.cs" />
+      <Compile Include="BuildIdentity.cs" />
+    </ItemGroup>
   </Target>
 </Project>
