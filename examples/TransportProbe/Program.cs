@@ -50,12 +50,14 @@ void Exchange()
         echoed = packet.MessageType == ProtocolMessageType.SaveTransferChunk && packet.Payload.SequenceEqual(data);
 
     host.Start(port);
+    // Telepathy starts a worker before its socket is listening.
+    Pump(() => host.IsActive, "listen");
     client.Connect("127.0.0.1", port);
-    Pump(() => client.HandshakeComplete && host.ReadyPeerCount == 1);
+    Pump(() => client.HandshakeComplete && host.ReadyPeerCount == 1, "handshake");
     client.Send(ProtocolMessageType.SaveTransferChunk, data, TransportChannel.Bulk);
-    Pump(() => echoed);
+    Pump(() => echoed, "echo");
 
-    void Pump(Func<bool> finished)
+    void Pump(Func<bool> finished, string stage)
     {
         var timer = Stopwatch.StartNew();
         while (!finished())
@@ -63,7 +65,7 @@ void Exchange()
             host.Tick();
             client.Tick();
             if (timer.Elapsed > TimeSpan.FromSeconds(8))
-                throw new TimeoutException("TCP probe failed: " + client.LastError);
+                throw new TimeoutException($"TCP {stage} timed out: {client.LastError}");
             Thread.Sleep(1);
         }
     }
