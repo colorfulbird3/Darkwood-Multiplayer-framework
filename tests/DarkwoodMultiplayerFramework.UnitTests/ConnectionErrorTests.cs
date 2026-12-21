@@ -8,6 +8,21 @@ namespace DarkwoodMultiplayerFramework.UnitTests;
 
 public sealed class ConnectionErrorTests
 {
+    [Theory]
+    [InlineData("TCP_CONNECT_FAILED", "24444")]
+    [InlineData("HANDSHAKE_TIMEOUT", "Handshake")]
+    [InlineData("SESSION_FULL", "full")]
+    [InlineData("BUILD_MISMATCH", "builds")]
+    public void EnglishErrorsPreserveCodesAndHideRawDetails(string code, string expected)
+    {
+        var raw = code + ": private path";
+        var message = ConnectionErrors.Describe(raw, 24444, true);
+        Assert.Contains(expected, message);
+        Assert.EndsWith("[" + code + "]", message);
+        Assert.DoesNotContain("private path", message);
+        Assert.Equal(ConnectionErrors.Describe(raw, 24444), ConnectionErrors.Describe(raw, 24444, false));
+    }
+
     private static ProtocolIdentity Identity => new(ProtocolVersions.Framework, "test");
     private static byte[] ServerHello(Guid sessionId) => ProtocolEnvelopeCodec.Encode(
         new ProtocolEnvelope(ProtocolVersions.EnvelopeProtocol, ProtocolMessageType.ServerHello,

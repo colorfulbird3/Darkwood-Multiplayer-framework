@@ -51,7 +51,7 @@ public sealed class DarkwoodRescueOverlay : MonoBehaviour
                 GUI.color = new Color(0f, 0f, 0f, 0.85f);
                 GUI.DrawTexture(label, Texture2D.whiteTexture);
                 GUI.color = Color.white;
-                GUI.Label(label, "按F救援", prompt);
+                GUI.Label(label, DarkwoodMultiplayerPanel.English ? "F - Rescue" : "按F救援", prompt);
                 return;
             }
 

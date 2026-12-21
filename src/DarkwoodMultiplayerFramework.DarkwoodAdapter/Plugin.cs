@@ -28,6 +28,7 @@ public sealed class Plugin : BaseUnityPlugin
 
     private void Awake()
     {
+        DarkwoodMultiplayerPanel.Language = Config.Bind("Interface", "Language", "zh-CN", "DMF UI language: zh-CN or en");
         var auto = Environment.GetEnvironmentVariable("DMF_AUTOTEST");
         if (auto == "host" || auto == "client") Application.logMessageReceived += TraceMeshError;
         harmony = new Harmony(Guid);

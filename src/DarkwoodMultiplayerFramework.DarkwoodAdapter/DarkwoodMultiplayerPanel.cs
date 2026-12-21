@@ -9,6 +9,19 @@ namespace DarkwoodMultiplayerFramework.DarkwoodAdapter;
 /// <summary>Small IMGUI control surface for the standalone host/client runtime.</summary>
 public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
 {
+    internal static BepInEx.Configuration.ConfigEntry<string>? Language;
+    internal static bool English => Language?.Value == "en";
+    private static string L(string zh, string en) => English ? en : zh;
+    private bool choosingLanguage;
+
+    private void SelectLanguage(string value)
+    {
+        choosingLanguage = false;
+        notice = string.Empty;
+        try { if (Language != null) Language.Value = value; }
+        catch (Exception) { notice = L("语言设置保存失败。", "Could not save language."); }
+    }
+
     private Rect windowRect = new Rect(40f, 20f, 430f, 520f);
     private Vector2 scrollPosition;
     private bool visible;
@@ -106,13 +119,13 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             DarkwoodAdapterRuntime.LogMessage($"[UI] F9 场景={scene}，Player={(global::Player.Instance != null)}，UI={(Singleton<global::UI>.Instance != null)}，profiles={(global::Core.profiles?.Count ?? -1)}");
             if (scene != "Darkwood")
             {
-                notice = "F9 快速读档只在主菜单可用";
+                notice = L("F9 快速读档只在主菜单可用", "Quick load (F9) is only available in the main menu.");
                 DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：当前不在主菜单场景。");
                 return;
             }
             var ui = Singleton<global::UI>.Instance;
-            if (ui == null) { notice = "游戏尚未就绪（UI 为空）"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：UI 单例为空。"); return; }
-            if (global::Player.Instance != null) { notice = "已经在游戏世界中"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：Player 已存在（已在世界）。"); return; }
+            if (ui == null) { notice = L("游戏尚未就绪（UI 为空）", "Game UI is not ready."); DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：UI 单例为空。"); return; }
+            if (global::Player.Instance != null) { notice = L("已经在游戏世界中", "Already in the game world."); DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：Player 已存在（已在世界）。"); return; }
             var profiles = global::Core.profiles;
             if (profiles == null || profiles.Count == 0)
             {
@@ -123,9 +136,9 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
                     if (state?.profiles != null) { global::Core.profiles = state.profiles; profiles = state.profiles; }
                 }
             }
-            if (profiles == null || profiles.Count == 0) { notice = "没有可用存档档案（profs.dat 未加载）"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：profiles 为空（已尝试 loadGameProfiles）。"); return; }
+            if (profiles == null || profiles.Count == 0) { notice = L("没有可用存档档案（profs.dat 未加载）", "No save profiles available."); DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：profiles 为空（已尝试 loadGameProfiles）。"); return; }
             var profile = profiles.FirstOrDefault(p => p != null && p.Active) ?? profiles.FirstOrDefault(p => p != null && p.id == 1);
-            if (profile == null) { notice = "没有激活的存档档案"; DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：没有可用 profile。"); return; }
+            if (profile == null) { notice = L("没有激活的存档档案", "No active profile."); DarkwoodAdapterRuntime.LogMessage("[UI] F9 拒绝：没有可用 profile。"); return; }
             global::Core.currentProfile = profile;
             var manager = Singleton<global::SaveManager>.Instance;
             if (manager != null) manager.updateFilePaths();
@@ -146,12 +159,12 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             try { global::Core.unpause(); } catch (Exception) { }
             UnityEngine.SceneManagement.SceneManager.LoadScene(sceneName);
             global::Core.mainMenu = false;
-            notice = $"正在读档进入 {sceneName}（prof{profile.id}）";
+            notice = L($"正在读档进入 {sceneName}（prof{profile.id}）", $"Loading {sceneName} (prof{profile.id})");
             DarkwoodAdapterRuntime.LogMessage($"[UI] F9 读档：prof{profile.id} → LoadScene({sceneName})，loadingGame=true，等待 WorldGenerator.Start → SaveManager.Load。");
         }
         catch (Exception error)
         {
-            notice = "快速读档失败，请查看 BepInEx 日志。";
+            notice = L("快速读档失败，请查看 BepInEx 日志。", "Quick load failed. Check the BepInEx log.");
             DarkwoodAdapterRuntime.LogMessage("[UI] F9 快速读档失败：" + error);
         }
     }
@@ -159,7 +172,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     private void SetVisible(bool next)
     {
         visible = next;
-        DarkwoodAdapterRuntime.LogMessage(next ? "联机面板已显示（F6）。" : "联机面板已隐藏（F6）。");
+        DarkwoodAdapterRuntime.LogMessage(next ? L("联机面板已显示（F6）。", "Panel open (F6).") : L("联机面板已隐藏（F6）。", "Panel hidden (F6)."));
         if (visible)
         {
             var runtime = DarkwoodAdapterRuntime.Instance;
@@ -213,24 +226,44 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         errorStyle.normal.textColor = new Color(1f, .72f, .56f, 1f);
     }
 
+    private static string ProgressText(string progress)
+    {
+        if (!English) return progress;
+        return progress.Replace("正在接收存档：", "Receiving save: ")
+            .Replace("正在校验并安装存档", "Verifying and installing save")
+            .Replace("正在接收世界快照：", "Receiving world snapshot: ")
+            .Replace("（", " (").Replace("）", ")");
+    }
+
     private void DrawWindow(int id)
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
         GUILayout.BeginVertical();
-        GUILayout.Label("DARKWOOD 联机框架", titleStyle!);
-        GUILayout.Label(Plugin.DisplayVersion + "  |  F6 关闭", mutedStyle!);
+        var x = windowRect.width - 146f;
+        if (!choosingLanguage)
+        {
+            if (GUI.Button(new Rect(x, 8f, 136f, 28f), L("Language · 中文", "Language · EN")))
+                choosingLanguage = true;
+        }
+        else
+        {
+            if (GUI.Button(new Rect(x, 8f, 60f, 28f), "中文")) SelectLanguage("zh-CN");
+            if (GUI.Button(new Rect(x + 62f, 8f, 74f, 28f), "English")) SelectLanguage("en");
+        }
+        GUILayout.Label(L("DARKWOOD 联机框架", "DARKWOOD CO-OP"), titleStyle!);
+        GUILayout.Label(Plugin.DisplayVersion + L("  |  F6 关闭", "  ·  F6 Close"), mutedStyle!);
         GUILayout.Space(8f);
 
         scrollPosition = GUILayout.BeginScrollView(scrollPosition, false, true, GUILayout.ExpandHeight(true));
 
-        GUILayout.Label("主机地址（加入时填写，127.0.0.1 仅限本机）");
+        GUILayout.Label(L("主机地址（加入时填写，127.0.0.1 仅限本机）", "Host address (127.0.0.1 only works locally)"));
         address = GUILayout.TextField(address, 128);
-        GUILayout.Label("TCP 端口");
+        GUILayout.Label(L("TCP 端口", "TCP port"));
         port = GUILayout.TextField(port, 5);
-        GUILayout.Label("玩家名称（热加入身份，主机据此保存你的物品）");
+        GUILayout.Label(L("玩家名称（热加入身份，主机据此保存你的物品）", "Player name (used to restore your inventory)"));
         playerName = GUILayout.TextField(playerName, 64);
 
-        GUILayout.Label("联机人数（含主机；新生成的柜子物品倍率）");
+        GUILayout.Label(L("联机人数（含主机；新生成的柜子物品倍率）", "Players including host (scales new container loot)"));
         GUILayout.BeginHorizontal();
         for (var players = 1; players <= 4; players++)
         {
@@ -243,17 +276,17 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         GUILayout.EndHorizontal();
 
         GUILayout.BeginHorizontal();
-        if (GUILayout.Button("保存", GUILayout.Height(30f))) Save(runtime);
-        if (GUILayout.Button("创建", GUILayout.Height(30f))) { if (Save(runtime)) Run(runtime, true); }
+        if (GUILayout.Button(L("保存", "Save"), GUILayout.Height(30f))) Save(runtime);
+        if (GUILayout.Button(L("创建", "Host"), GUILayout.Height(30f))) { if (Save(runtime)) Run(runtime, true); }
         // A failed attempt before ServerHello can safely start a new transport.
         // Never interrupt a save transfer or world load with another Join.
         var retry = runtime?.CanRetryJoin == true;
         var joinEnabled = retry || (runtime != null && !runtime.IsHost && !runtime.IsClient && runtime.State == ConnectionState.Disconnected);
         var oldGuiEnabled = GUI.enabled;
         GUI.enabled = oldGuiEnabled && joinEnabled;
-        if (GUILayout.Button(retry ? "重试加入" : "加入", GUILayout.Height(30f))) { if (Save(runtime)) Run(runtime, false); }
+        if (GUILayout.Button(retry ? L("重试加入", "Retry") : L("加入", "Join"), GUILayout.Height(30f))) { if (Save(runtime)) Run(runtime, false); }
         GUI.enabled = oldGuiEnabled;
-        if (GUILayout.Button("停止", GUILayout.Height(30f))) { runtime?.StopNetwork(); notice = "联机会话已停止。"; }
+        if (GUILayout.Button(L("停止", "Stop"), GUILayout.Height(30f))) { runtime?.StopNetwork(); notice = L("联机会话已停止。", "Session stopped."); }
         GUILayout.EndHorizontal();
 
         GUILayout.Space(6f);
@@ -262,66 +295,66 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         if (!string.IsNullOrEmpty(statusNotice))
             GUILayout.Label(statusNotice, runtime?.State == ConnectionState.Failed ? errorStyle! : mutedStyle!);
         GUILayout.Space(6f);
-        GUILayout.Label("连接状态", statusStyle!);
-        if (runtime == null) GUILayout.Label("联机运行时不可用");
+        GUILayout.Label(L("连接状态", "Connection"), statusStyle!);
+        if (runtime == null) GUILayout.Label(L("联机运行时不可用", "Multiplayer unavailable"));
         else
         {
-            GUILayout.Label("角色        " + (runtime.IsHost ? "主机" : runtime.IsClient ? "客户端" : "离线"));
-            GUILayout.Label("状态        " + runtime.StateDisplay);
-            if (!string.IsNullOrEmpty(runtime.TransferProgress)) GUILayout.Label("进度        " + runtime.TransferProgress, mutedStyle!);
-            if (runtime.IsHost) GUILayout.Label("主机端口    TCP " + runtime.SessionPort);
-            else if (runtime.IsClient) GUILayout.Label("连接地址    " + runtime.SessionAddress + ":" + runtime.SessionPort);
-            GUILayout.Label("玩家 ID     " + runtime.LocalPeerId);
-            if (runtime.IsHost) GUILayout.Label("就绪玩家    " + runtime.ReadyPeerCount);
-            GUILayout.Label("场景        " + runtime.CurrentScene);
-            if (runtime.IsClient) GUILayout.Label("已绑定实体  " + runtime.replication.BoundEntityCount);
-            else GUILayout.Label("实体注册表  " + runtime.RegistryCount + (runtime.RegistryDigest.Length > 10 ? "  " + runtime.RegistryDigest.Substring(0, 10) + "..." : string.Empty));
-            if (runtime.IsClient) GUILayout.Label("握手完成    " + (runtime.HandshakeComplete ? "是" : "否"));
+            GUILayout.Label(L("角色        ", "Role        ") + (runtime.IsHost ? L("主机", "Host") : runtime.IsClient ? L("客户端", "Client") : L("离线", "Offline")));
+            GUILayout.Label(L("状态        ", "State        ") + (English ? System.Text.RegularExpressions.Regex.Replace(runtime.State.ToString(), "([a-z])([A-Z])", "$1 $2") : runtime.StateDisplay));
+            if (!string.IsNullOrEmpty(runtime.TransferProgress)) GUILayout.Label(L("进度        ", "Progress        ") + ProgressText(runtime.TransferProgress), mutedStyle!);
+            if (runtime.IsHost) GUILayout.Label(L("主机端口    TCP ", "Listening on TCP ") + runtime.SessionPort);
+            else if (runtime.IsClient) GUILayout.Label(L("连接地址    ", "Server    ") + runtime.SessionAddress + ":" + runtime.SessionPort);
+            GUILayout.Label(L("玩家 ID     ", "Player ID     ") + runtime.LocalPeerId);
+            if (runtime.IsHost) GUILayout.Label(L("就绪玩家    ", "Ready players    ") + runtime.ReadyPeerCount);
+            GUILayout.Label(L("场景        ", "Scene        ") + runtime.CurrentScene);
+            if (runtime.IsClient) GUILayout.Label(L("已绑定实体  ", "Bound entities  ") + runtime.replication.BoundEntityCount);
+            else GUILayout.Label(L("实体注册表  ", "Registry  ") + runtime.RegistryCount + (runtime.RegistryDigest.Length > 10 ? "  " + runtime.RegistryDigest.Substring(0, 10) + "..." : string.Empty));
+            if (runtime.IsClient) GUILayout.Label(L("握手完成    ", "Handshake complete    ") + (runtime.HandshakeComplete ? L("是", "Yes") : L("否", "No")));
             GUILayout.Space(8f);
-            GUILayout.Label("动作统计", statusStyle!);
-            GUILayout.Label("已接受 " + runtime.AcceptedActionCount + "   已拒绝 " + runtime.RejectedActionCount + "   重复 " + runtime.DuplicateActionCount);
+            GUILayout.Label(L("动作统计", "Actions"), statusStyle!);
+            GUILayout.Label(L("已接受 ", "Accepted ") + runtime.AcceptedActionCount + L("   已拒绝 ", "   Rejected ") + runtime.RejectedActionCount + L("   重复 ", "   Duplicates ") + runtime.DuplicateActionCount);
         }
         GUILayout.Space(8f);
-        GUILayout.Label("F1 创建主机  |  F2 加入  |  F3 停止  |  F6 面板", mutedStyle!);
+        GUILayout.Label(L("F1 创建主机  |  F2 加入  |  F3 停止  |  F6 面板", "F1 Host   •   F2 Join   •   F3 Stop   •   F6 Panel"), mutedStyle!);
         GUILayout.EndScrollView();
         GUILayout.EndVertical();
-        GUI.DragWindow(new Rect(0f, 0f, windowRect.width, 42f));
+        GUI.DragWindow(new Rect(0f, 0f, x, 42f));
     }
 
     private static string GetStatusNotice(DarkwoodAdapterRuntime? runtime)
     {
         if (runtime == null) return string.Empty;
         if (runtime.State == ConnectionState.Failed)
-            return ConnectionErrors.Describe(runtime.SessionError, runtime.SessionPort);
+            return ConnectionErrors.Describe(runtime.SessionError, runtime.SessionPort, English);
         if (runtime.IsHost)
         {
-            if (runtime.State != ConnectionState.Ready) return $"正在启动 TCP 监听（端口 {runtime.SessionPort}）……";
+            if (runtime.State != ConnectionState.Ready) return L($"正在启动 TCP 监听（端口 {runtime.SessionPort}）……", $"Opening TCP port {runtime.SessionPort}…");
             return DarkwoodAdapterRuntime.HostWorldLoaded
-                ? $"正在监听 TCP {runtime.SessionPort}。使用 Radmin 时，请让队友填写你在 Radmin 中的 IP 地址。"
-                : $"正在监听 TCP {runtime.SessionPort}。请先读档，等待世界加载完成后再让队友加入。";
+                ? L($"正在监听 TCP {runtime.SessionPort}。使用 Radmin 时，请让队友填写你在 Radmin 中的 IP 地址。", $"Listening on TCP {runtime.SessionPort}. On Radmin, share your Radmin IP with your teammates.")
+                : L($"正在监听 TCP {runtime.SessionPort}。请先读档，等待世界加载完成后再让队友加入。", $"Listening on TCP {runtime.SessionPort}. Load a save and wait for the world to load before others join.");
         }
         if (runtime.IsClient)
         {
-            if (runtime.State == ConnectionState.Connecting) return $"正在连接主机的 TCP 端口 {runtime.SessionPort}……";
-            if (runtime.State == ConnectionState.VersionChecking) return "TCP 已接通，正在等待主机确认联机版本……";
-            if (runtime.State == ConnectionState.Ready) return "联机已就绪。";
+            if (runtime.State == ConnectionState.Connecting) return L($"正在连接主机的 TCP 端口 {runtime.SessionPort}……", $"Connecting to TCP port {runtime.SessionPort}…");
+            if (runtime.State == ConnectionState.VersionChecking) return L("TCP 已接通，正在等待主机确认联机版本……", "Connected. Waiting for the host to verify the version…");
+            if (runtime.State == ConnectionState.Ready) return L("联机已就绪。", "Ready to play.");
         }
         return string.Empty;
     }
 
     private bool Save(DarkwoodAdapterRuntime? runtime)
     {
-        if (runtime == null) { notice = "联机运行时不可用。"; return false; }
+        if (runtime == null) { notice = L("联机运行时不可用。", "Multiplayer unavailable."); return false; }
         try
         {
-            if (!runtime.ApplyNetworkConfiguration(address, port, out var error)) { notice = error; return false; }
-            if (!runtime.ApplyPlayerName(playerName, out var nameError)) { notice = nameError; return false; }
-            notice = "网络配置已保存。";
+            if (!runtime.ApplyNetworkConfiguration(address, port, out var error)) { notice = L(error, "Check the host address and TCP port (1–65535)."); return false; }
+            if (!runtime.ApplyPlayerName(playerName, out var nameError)) { notice = L(nameError, "Please enter a valid player name."); return false; }
+            notice = L("网络配置已保存。", "Network settings saved.");
             return true;
         }
         catch (Exception error)
         {
-            notice = "无法保存联机配置，请检查配置文件的写入权限。";
+            notice = L("无法保存联机配置，请检查配置文件的写入权限。", "Cannot save settings. Check write permissions.");
             DarkwoodAdapterRuntime.LogMessage("[UI] " + notice + " " + error);
             return false;
         }
@@ -333,7 +366,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         try { if (host) runtime?.StartHost(); else runtime?.ConnectClient(); }
         catch (Exception error)
         {
-            notice = host ? "无法创建主机，请查看 BepInEx 日志。" : "无法启动连接，请查看 BepInEx 日志。";
+            notice = host ? L("无法创建主机，请查看 BepInEx 日志。", "Hosting failed. Check the BepInEx log.") : L("无法启动连接，请查看 BepInEx 日志。", "Connection failed. Check the BepInEx log.");
             DarkwoodAdapterRuntime.LogMessage("[UI] " + notice + " " + error);
         }
     }
