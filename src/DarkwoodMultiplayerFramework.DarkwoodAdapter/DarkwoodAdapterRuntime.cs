@@ -250,7 +250,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         SessionPort = Port;
         try
         {
-            hostSession = new HostHandshakeSession(new TelepathyServerTransport(telepathyPath), Identity);
+            hostSession = new HostHandshakeSession(TransportRegistry.Shared.CreateServer(telepathyPath), Identity);
             hostSession.PeerAccepted += OnPeerAccepted;
             hostSession.PeerRejected += OnPeerRejected;
             hostSession.PeerDisconnected += OnPeerDisconnected;
@@ -320,7 +320,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         SessionAddress = ConfiguredAddress.Trim();
         try
         {
-            clientSession = new ClientHandshakeSession(new TelepathyClientTransport(telepathyPath), Identity);
+            clientSession = new ClientHandshakeSession(TransportRegistry.Shared.CreateClient(telepathyPath), Identity);
             clientSession.HandshakeSucceeded += OnHandshakeSucceeded;
             clientSession.HandshakeFailed += OnHandshakeFailed;
             clientSession.MessageReceived += OnClientMessage;
