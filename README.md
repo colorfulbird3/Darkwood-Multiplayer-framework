@@ -67,6 +67,8 @@ See each version’s release notes for test results. The in-game loopback test c
 
 See `docs/` for architecture notes and problem write-ups. See `CONTRIBUTING.md` for development rules.
 
-## License
+## 许可证 / License
 
-MIT. Third-party notices in `THIRD-PARTY-NOTICES.md`.
+DMF 源码、开发文档和扩展示例采用 [MIT 许可证](LICENSE)。第三方组件各自的许可证见[第三方声明](THIRD-PARTY-NOTICES.md)。
+
+DMF source code, developer documentation and examples are available under the [MIT License](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for dependencies and their licenses.
