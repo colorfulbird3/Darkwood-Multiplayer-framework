@@ -1,10 +1,18 @@
-# Darkwood Multiplayer Framework
+# Darkwood Multiplayer Framework (DMF)
 
-**作者 / Author** · [colorfulbird3](https://github.com/colorfulbird3)
+**作者 / Author** · [colorfulbird3](https://github.com/colorfulbird3/)
 
-A multiplayer framework experiment for Darkwood.
+DMF 为《阴暗森林》（Darkwood）提供 TCP 合作联机。玩家可以共享房主的世界、救援倒地队友，并在所有人确认后一起进入梦境。
 
-The [0.8.9.4-pre.2 prerelease](RELEASE-NOTES-0.8.9.4-pre.2.md) updates shared padlocks and reconnecting after visiting side areas. It includes [revival and group entry from pre.1](RELEASE-NOTES-0.8.9.4-pre.1.md). Everyone in the session needs the same build.
+DMF adds TCP co-op to Darkwood. Explore the host’s world, revive teammates and enter dreams together once everyone is ready.
+
+[GitHub Releases](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases) · [Nexus Mods](https://www.nexusmods.com/darkwood/mods/53) · [Mod DB](https://www.moddb.com/mods/darkwood-multiplayer-framework-dmf) · [截图 / Screenshots](https://www.nexusmods.com/darkwood/mods/53?tab=images)
+
+**同一作者的项目 / Also by colorfulbird3** · [Darkwood Mod Manager (DMM)](https://github.com/colorfulbird3/Darkwood-Mod-Manager) · [Nexus Mods](https://www.nexusmods.com/darkwood/mods/52) · [Mod DB](https://www.moddb.com/games/darkwood/downloads/darkwood-mod-manager-dmm-v011-windows-x64)
+
+DMF 无需 DMM。想分别管理单人和联机模组时，可选用 DMM。DMM is optional and lets you switch between solo and co-op setups.
+
+[0.8.9.4-pre.5](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases/tag/v0.8.9.4-pre.5) 是预发布版。房主和访客请使用同一安装包。This is a prerelease. Everyone in the session must install the same build.
 
 ## What it does
 
