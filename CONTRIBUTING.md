@@ -1,5 +1,7 @@
 # Contributing
 
+[开发指南 / Developer guide](docs/DEVELOPER-GUIDE.md) · [回归测试 / Regression checks](docs/TESTING.md)
+
 Small project, loose rules. A few things matter:
 
 ## Before changing the Darkwood adapter

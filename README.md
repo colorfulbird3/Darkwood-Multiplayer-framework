@@ -10,6 +10,10 @@ DMF adds TCP co-op to Darkwood. Explore the host’s world, revive teammates and
 
 **同一作者的项目 / Also by colorfulbird3** · [Darkwood Mod Manager (DMM)](https://github.com/colorfulbird3/Darkwood-Mod-Manager) · [Nexus Mods](https://www.nexusmods.com/darkwood/mods/52) · [Mod DB](https://www.moddb.com/games/darkwood/downloads/darkwood-mod-manager-dmm-v011-windows-x64)
 
+**开发者 / Developers** · [从源码构建 / Build](docs/DEVELOPER-GUIDE.md) · [架构 / Architecture](docs/ARCHITECTURE.md) · [API v1](docs/API-REFERENCE.md) · [传输 / Transport](docs/TRANSPORT.md) · [协议 / Protocol](docs/PROTOCOL.md) · [扩展 / Extensions](docs/EXTENDING.md) · [测试 / Testing](docs/TESTING.md) · [示例 / Example](examples/TransportProbe/)
+
+传输工厂仅在 pre.6 之后的开发源码中提供。正常游玩请使用同一份发布包。Transport API v1 is a post-pre.6 development feature. Use matching release packages for normal play.
+
 DMF 无需 DMM。想分别管理单人和联机模组时，可选用 DMM。DMM is optional and lets you switch between solo and co-op setups.
 
 [0.8.9.4-pre.6](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases/tag/v0.8.9.4-pre.6) 是预发布版。房主和访客请使用同一安装包。This is a prerelease. Everyone in the session must install the same build.
