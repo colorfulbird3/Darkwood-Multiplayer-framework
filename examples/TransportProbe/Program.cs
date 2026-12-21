@@ -1,0 +1,71 @@
+#if NET7_0
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using DarkwoodMultiplayerFramework.Network;
+using DarkwoodMultiplayerFramework.Protocol;
+
+string path = Environment.GetEnvironmentVariable("DMF_TELEPATHY_PATH") ?? "";
+if (!File.Exists(path)) throw new FileNotFoundException("Set DMF_TELEPATHY_PATH to Telepathy.dll.");
+int rounds = args.Length == 0 ? 1 : int.Parse(args[0]);
+if (rounds < 1 || rounds > 100) throw new ArgumentOutOfRangeException(nameof(rounds));
+var registry = TransportRegistry.Shared;
+int created = 0;
+var factory = new Dmf.Examples.ProbeFactory(message => { created++; Console.WriteLine(message); });
+for (int i = 0; i < rounds; i++)
+{
+    Exchange();
+    using (registry.Register(TransportRegistry.ApiVersion, factory))
+        Exchange();
+    Exchange();
+    if (created != (i + 1) * 2) throw new Exception("Unexpected factory lifetime");
+}
+Console.WriteLine($"PASS: {3 * rounds} TCP sessions, {created} custom endpoints");
+
+void Exchange()
+{
+    var probe = new TcpListener(IPAddress.Loopback, 0);
+    probe.Start();
+    ushort port = (ushort)((IPEndPoint)probe.LocalEndpoint).Port;
+    probe.Stop();
+
+    // Isolated test identities. No game, save file or production session is involved.
+    var identity = new ProtocolIdentity(ProtocolVersions.Framework, "transport-probe");
+    using var host = new HostHandshakeSession(registry.CreateServer(path), identity);
+    using var client = new ClientHandshakeSession(registry.CreateClient(path), identity);
+    byte[] data = new byte[128 * 1024 + 256];
+    new Random(42).NextBytes(data);
+    bool echoed = false;
+    host.MessageReceived += (peer, packet) =>
+    {
+        if (packet.MessageType != ProtocolMessageType.SaveTransferChunk || !packet.Payload.SequenceEqual(data))
+            throw new InvalidDataException("Client payload mismatch");
+        host.SendMessage(peer, packet.MessageType, data, TransportChannel.Bulk);
+    };
+    client.MessageReceived += packet =>
+        echoed = packet.MessageType == ProtocolMessageType.SaveTransferChunk && packet.Payload.SequenceEqual(data);
+
+    host.Start(port);
+    client.Connect("127.0.0.1", port);
+    Pump(() => client.HandshakeComplete && host.ReadyPeerCount == 1);
+    client.Send(ProtocolMessageType.SaveTransferChunk, data, TransportChannel.Bulk);
+    Pump(() => echoed);
+
+    void Pump(Func<bool> finished)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!finished())
+        {
+            host.Tick();
+            client.Tick();
+            if (timer.Elapsed > TimeSpan.FromSeconds(8))
+                throw new TimeoutException("TCP probe failed: " + client.LastError);
+            Thread.Sleep(1);
+        }
+    }
+}
+#endif

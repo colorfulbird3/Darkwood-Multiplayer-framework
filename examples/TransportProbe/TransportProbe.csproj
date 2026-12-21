@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net7.0;net472</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <OutputType Condition="'$(TargetFramework)' == 'net7.0'">Exe</OutputType>
+    <AssemblyName>DMF.Examples.TransportProbe</AssemblyName>
+    <ManagedDir Condition="'$(ManagedDir)' == ''">../../../Darkwood_Data/Managed</ManagedDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DarkwoodMultiplayerFramework.Network/DarkwoodMultiplayerFramework.Network.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+    <Reference Include="BepInEx" HintPath="../../libs/BepInEx.dll" Private="false" />
+    <Reference Include="UnityEngine" HintPath="$(ManagedDir)/UnityEngine.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(ManagedDir)/UnityEngine.CoreModule.dll" Private="false" />
+  </ItemGroup>
+</Project>
