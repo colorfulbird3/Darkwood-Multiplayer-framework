@@ -23,8 +23,12 @@ internal static class InventoryModBridge
         {
             try
             {
+                // InventoryResizer adds slots in its prefix. Read the old count first.
+                var start = Hook(nameof(BeforeShow));
+                start.priority = Priority.First;
+                start.before = new[] { "amione.InventoryResizer" };
                 harmony.Patch(AccessTools.Method(typeof(Inventory), "show", new[] { typeof(string) }),
-                    Hook(nameof(BeforeShow)), Hook(nameof(AfterShow)));
+                    start, Hook(nameof(AfterShow)));
                 log.LogInfo("[MOD-INV] InventoryResizer active");
             }
             catch (Exception e) { log.LogWarning("[MOD-INV] InventoryResizer: " + e.Message); }
