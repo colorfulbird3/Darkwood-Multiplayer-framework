@@ -194,6 +194,11 @@ public sealed class Plugin : BaseUnityPlugin
         Logger.LogWarning("[AUTOTEST-MESH] " + stack + Environment.StackTrace);
     }
 
+    private void Start()
+    {
+        if (harmony != null) InventoryModBridge.Install(harmony, Logger);
+    }
+
     private void OnDestroy()
     {
         Application.logMessageReceived -= TraceMeshError;
