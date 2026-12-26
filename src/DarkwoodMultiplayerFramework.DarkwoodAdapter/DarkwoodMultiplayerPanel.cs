@@ -207,6 +207,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (paper != null) Destroy(paper);
         if (visible) { UnityEngine.Cursor.lockState = previousLockMode; UnityEngine.Cursor.visible = previousCursorVisible; }
     }
 
@@ -214,6 +215,12 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     {
         if (!visible) return;
         InitializeStyles();
+        var runtime = DarkwoodAdapterRuntime.Instance;
+        if (runtime?.InLobby == true)
+        {
+            DrawLobby(runtime);
+            return;
+        }
         windowRect.height = Mathf.Clamp(Screen.height - 40f, 300f, 600f);
         windowRect.width = Mathf.Min(430f, Screen.width - 20f);
         windowRect.x = Mathf.Clamp(windowRect.x, 0f, Mathf.Max(0f, Screen.width - windowRect.width));
@@ -251,44 +258,111 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             .Replace("（", " (").Replace("）", ")");
     }
 
+    private Texture2D? paper;
+    private GUIStyle? lobbyText;
+    private static readonly Color Bone = new Color(.91f,.88f,.79f);
+    private static readonly Color Ochre = new Color(.86f,.67f,.38f);
+    private static readonly Color Ash = new Color(.67f,.65f,.59f);
+    private static readonly Color Ink = new Color(.08f,.075f,.06f);
+
+    // Small repeatable grain, generated once without changing Unity's random state.
+    private Texture2D LobbyPaper()
+    {
+        if (paper != null) return paper;
+        paper = new Texture2D(256, 128, TextureFormat.RGBA32, false);
+        var rng = new System.Random(73);
+        var pixels = new Color32[256 * 128];
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            int tone = 23 + rng.Next(-6,7) + (rng.Next(200) == 0 ? 28 : 0);
+            pixels[i] = new Color32((byte)(tone+2),(byte)(tone+1),(byte)(tone-2),252);
+        }
+        paper.SetPixels32(pixels);
+        paper.Apply(false, true);
+        return paper;
+    }
+
+    private static void Fill(Rect rect, Color color)
+    {
+        var before = GUI.color;
+        GUI.color = color;
+        GUI.DrawTexture(rect, Texture2D.whiteTexture);
+        GUI.color = before;
+    }
+
+    private void Letter(Rect rect, string value, int size, Color color, TextAnchor align = TextAnchor.MiddleLeft, bool bold = false)
+    {
+        var style = lobbyText ??= new GUIStyle { font = uiFont, richText = false, clipping = TextClipping.Clip };
+        style.fontSize = size;
+        style.fontStyle = bold ? FontStyle.Bold : FontStyle.Normal;
+        style.normal.textColor = color;
+        style.alignment = align;
+        GUI.Label(rect, value, style);
+    }
+
+    private bool LobbyButton(Rect rect, string label, bool primary = false, bool enabled = true)
+    {
+        var hover = enabled && rect.Contains(Event.current.mousePosition);
+        var hot = primary && enabled;
+        Fill(rect, hot || hover ? Ochre : new Color(.38f,.35f,.29f));
+        if (!hot) Fill(new Rect(rect.x+1,rect.y+1,rect.width-2,rect.height-2), hover ? new Color(.24f,.21f,.16f) : Ink);
+        else if (hover) Fill(rect, new Color(1f,.88f,.62f,.4f));
+        Letter(rect,label,16,hot ? Ink : enabled ? Bone : Ash,TextAnchor.MiddleCenter,hot);
+        return enabled && GUI.Button(rect, GUIContent.none, GUIStyle.none);
+    }
+
     private void DrawLobby(DarkwoodAdapterRuntime runtime)
     {
         var room = runtime.Lobby!;
         var local = room.Members.First(m => m.Id == runtime.LocalPeerId);
-        GUILayout.Space(10f);
-        GUILayout.Label(L("联机大厅", "Room lobby") + $"    {room.Members.Count} / {room.Capacity}", titleStyle!);
-        GUILayout.Label($"TCP   {runtime.SessionPort}", mutedStyle!);
-        foreach (var m in room.Members)
+        const float w = 540f;
+        float h = 216 + 46 * room.Members.Count;
+        var scale = Mathf.Min(Mathf.Clamp(Screen.height / 900f, 1f, 1.5f), (Screen.width-24)/w, (Screen.height-24)/h);
+        var old = GUI.matrix;
+        Fill(new Rect(0,0,Screen.width,Screen.height),new Color(.02f,.015f,.01f,.56f));
+        GUI.matrix = Matrix4x4.TRS(new Vector3(Mathf.Round((Screen.width-w*scale)/2),Mathf.Round((Screen.height-h*scale)/2),0), Quaternion.identity, new Vector3(scale,scale,1));
+        try
         {
-            GUILayout.BeginHorizontal(GUI.skin.box, GUILayout.Height(30f));
-            GUILayout.Label(m.Name + (m == local ? L("  (你)", "  (you)") : ""), GUILayout.ExpandWidth(true));
-            GUILayout.Label(m.Id == 0 ? L("房主", "Host") : m.Ready ? L("已准备", "Ready") : L("未准备", "Not ready"),
-                m.Ready ? statusStyle! : mutedStyle!, GUILayout.Width(90f));
-            GUILayout.EndHorizontal();
-        }
-        GUILayout.Space(10f);
-        if (runtime.IsHost)
-        {
-            GUILayout.Label(!room.CanStart ? L("等待所有访客准备", "Waiting for all guests") :
-                DarkwoodAdapterRuntime.HostWorldLoaded ? L("确认后进入当前世界", "Continue in the current world") :
-                L("确认后请在游戏主菜单选择存档", "After confirming, choose a save in the main menu"), statusStyle!);
-            var enabled = GUI.enabled;
-            GUI.enabled = enabled && runtime.CanLaunch;
-            if (GUILayout.Button(L("确认开始", "Start game"), GUILayout.Height(36f))) runtime.LaunchRoom();
-            GUI.enabled = enabled;
-        }
-        else
-        {
-            if (!room.Started || !local.Ready)
+            Fill(new Rect(-6,-6,w+12,h+12),new Color(0,0,0,.68f));
+            Fill(new Rect(-1,-1,w+2,h+2),new Color(.52f,.43f,.29f));
+            GUI.DrawTexture(new Rect(0,0,w,h),LobbyPaper());
+            Fill(new Rect(26,0,48,3),Ochre);
+            Letter(new Rect(26,13,300,20),"D A R K W O O D    /    TCP  " + runtime.SessionPort,12,Ochre);
+            Letter(new Rect(26,34,295,40),L("联机大厅","CO-OP LOBBY"),26,Bone,TextAnchor.MiddleLeft,true);
+            Letter(new Rect(300,34,214,40),$"{room.Members.Count}  /  {room.Capacity}",22,Ochre,TextAnchor.MiddleRight,true);
+            var lang = new Rect(427,8,87,26);
+            Letter(lang,L("中文  /  EN","EN  /  中文"),12,lang.Contains(Event.current.mousePosition) ? Ochre : Ash,TextAnchor.MiddleRight);
+            if (GUI.Button(lang,GUIContent.none,GUIStyle.none)) SelectLanguage(English ? "zh-CN" : "en");
+            Fill(new Rect(26,81,488,1),new Color(.4f,.35f,.26f));
+            int row = 0;
+            foreach (var m in room.Members)
             {
-                if (GUILayout.Button(local.Ready ? L("取消准备", "Unready") : L("准备", "Ready"), GUILayout.Height(36f)))
-                    runtime.SetLobbyReady(!local.Ready);
+                var y = 91 + row * 46;
+                var tint = m.Id == 0 ? Ochre : m.Ready ? new Color(.68f,.79f,.57f) : new Color(.85f,.56f,.42f);
+                Fill(new Rect(26,y,488,42),new Color(.92f,.83f,.64f,m == local ? .10f : .042f));
+                if (m == local) Fill(new Rect(26,y,3,42),Ochre);
+                Letter(new Rect(40,y,34,42),(++row).ToString("D2"),13,Ash);
+                Letter(new Rect(77,y,283,42),m.Name,17,Bone);
+                if (m == local) Letter(new Rect(361,y,46,42),L("你","You"),13,Ochre,TextAnchor.MiddleCenter);
+                Letter(new Rect(411,y,88,42),m.Id == 0 ? L("房主","Host") : m.Ready ? L("已准备","Ready") : L("未准备","Not ready"),15,tint,TextAnchor.MiddleRight);
             }
-            if (local.Ready) GUILayout.Label(room.Started ? L("等待房主加载存档…", "Waiting for the host to load…") :
-                L("等待房主确认开始", "Waiting for the host to start"), statusStyle!);
+            var hint = runtime.IsHost ? !room.CanStart ? L("等待所有访客准备","Waiting for all guests to ready up") :
+                DarkwoodAdapterRuntime.HostWorldLoaded ? L("确认后进入当前世界","Continue in the current world") :
+                L("确认开始后，请在主菜单选择存档","Select a save in the main menu after starting") :
+                !local.Ready ? L("准备好后，等待房主开始游戏","Ready up to let the host start") :
+                room.Started ? L("等待房主加载存档…","Waiting for the host to load…") : L("等待房主确认开始","Waiting for the host to start");
+            Letter(new Rect(26,h-118,488,42),hint,14,Ash);
+            var main = new Rect(208,h-68,306,43);
+            if (runtime.IsHost)
+            {
+                if (LobbyButton(main,L("确认开始","Start game"),true,runtime.CanLaunch)) runtime.LaunchRoom();
+            }
+            else if (room.Started && local.Ready) Letter(main,L("载入中…","Loading…"),16,Ochre,TextAnchor.MiddleCenter);
+            else if (LobbyButton(main,local.Ready ? L("取消准备","Unready") : L("准备","Ready"),!local.Ready)) runtime.SetLobbyReady(!local.Ready);
+            if (LobbyButton(new Rect(26,h-68,169,43),runtime.IsHost ? L("解散房间","Close room") : L("退出大厅","Leave lobby")))
+                runtime.StopNetwork();
         }
-        if (GUILayout.Button(runtime.IsHost ? L("解散房间", "Close room") : L("退出大厅", "Leave lobby"), GUILayout.Height(30f)))
-            runtime.StopNetwork();
+        finally { GUI.matrix = old; }
     }
 
     private void DrawWindow(int id)
@@ -307,15 +381,6 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             if (GUI.Button(new Rect(x + 62f, 8f, 74f, 28f), "English")) SelectLanguage("en");
         }
         GUILayout.Label(L("DARKWOOD 联机框架", "DARKWOOD CO-OP"), titleStyle!);
-        if (runtime?.InLobby == true)
-        {
-            scrollPosition = GUILayout.BeginScrollView(scrollPosition, false, true, GUILayout.ExpandHeight(true));
-            DrawLobby(runtime);
-            GUILayout.EndScrollView();
-            GUILayout.EndVertical();
-            GUI.DragWindow(new Rect(0f, 0f, x, 42f));
-            return;
-        }
         GUILayout.Label(Plugin.DisplayVersion + L("  |  F6 关闭", "  ·  F6 Close"), mutedStyle!);
         GUILayout.Space(8f);
 
