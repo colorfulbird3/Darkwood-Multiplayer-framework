@@ -32,7 +32,7 @@ public sealed partial class DarkwoodAdapterRuntime
         addressConfig = config.Bind("Network", "Address", "127.0.0.1", "Host address used by F2 client connect.");
         portConfig = config.Bind("Network", "Port", 17777, "TCP port used by the standalone DMF 0.8 transport.");
         playerCountConfig = config.Bind("Gameplay", "PlayerCount", 2, "Target player count and new shared-container loot multiplier.");
-        playerCountConfig.Value = Mathf.Clamp(playerCountConfig.Value, 1, 8);
+        playerCountConfig.Value = Mathf.Clamp(playerCountConfig.Value, 2, 8);
         playerNameConfig = config.Bind("Gameplay", "PlayerName", string.Empty, "访客身份（主机用它跨热加入保存你的物品）。留空自动生成唯一随机名。");
         if (string.IsNullOrWhiteSpace(playerNameConfig.Value)) { playerNameConfig.Value = "Guest" + Guid.NewGuid().ToString("N").Substring(0, 4); playerNameConfig.ConfigFile.Save(); }
         starterKitTier2DayConfig = config.Bind("Gameplay", "GuestStarterKitTier2Day", 3, "从第几天起发放第二档访客初始装备。");

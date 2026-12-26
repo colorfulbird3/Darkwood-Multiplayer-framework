@@ -263,6 +263,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             hostSession.PeerDisconnected += OnPeerDisconnected;
             hostSession.MessageReceived += OnHostMessage;
             hostSession.MaxPeers = Math.Max(0, ConfiguredPlayerCount - 1);
+            Lobby = new RoomLobby(hostSession.MaxPeers + 1, ConfiguredPlayerName);
             hostSession.Start((ushort)SessionPort);
         }
         catch (Exception error) { FailHostListener(error); return; }
@@ -286,9 +287,9 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
             Session.IsMultiplayerActive = true;
             log?.LogInfo($"主机正在监听 TCP 端口 {SessionPort}（访客上限 {hostSession.MaxPeers}，联机人数 {ConfiguredPlayerCount}）。");
             hostRegistryStable = false;
-            hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry());
         }
         hostSession.Tick();
+        TickLobby();
     }
 
     private void FailHostListener(Exception error)
@@ -369,13 +370,15 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
     public void SetPlayerCount(int players)
     {
         if(playerCountConfig==null)return;
-        playerCountConfig.Value=Mathf.Clamp(players,1,8);
+        playerCountConfig.Value=Mathf.Clamp(players,2,8);
         playerCountConfig.ConfigFile.Save();
         log?.LogInfo($"联机人数及新容器战利品倍率已设置为 {playerCountConfig.Value}。");
     }
 
     public void StopNetwork()
     {
+        Lobby = null;
+        lobbyDirty = false;
         clientWorldFreshForSession=false;
         ResetWorldFlow();
         if (hostRegistryStabilizer != null) { StopCoroutine(hostRegistryStabilizer); hostRegistryStabilizer = null; }
@@ -501,8 +504,8 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         }
         // 第七刀：主机/客户端周期逻辑分离（单一入口，不再 if/else 交错）。
         Combat.PollRescueHotkey();
-        if (Session.IsHost) TickHost();
-        else if (Session.IsClient) TickClient();
+        if (Session.IsHost && !InLobby) TickHost();
+        else if (Session.IsClient && !InLobby) TickClient();
         if(scheduledStopAt>0f&&Time.unscaledTime>=scheduledStopAt){scheduledStopAt=0f;StopNetwork();}
         Combat.TickClient();
     }
@@ -796,7 +799,7 @@ public sealed partial class DarkwoodAdapterRuntime : MonoBehaviour, IMultiplayer
         {
             ClearJoins(true);
             if (hostRegistryStabilizer != null) StopCoroutine(hostRegistryStabilizer);
-            hostRegistryStabilizer = StartCoroutine(StabilizeHostRegistry()); // 新场景 → 重新稳定化并提交新代注册表
+            hostRegistryStabilizer = Lobby?.Started == false ? null : StartCoroutine(StabilizeHostRegistry()); // 新场景 → 重新稳定化并提交新代注册表
         }
         if (hostSession != null)
         {

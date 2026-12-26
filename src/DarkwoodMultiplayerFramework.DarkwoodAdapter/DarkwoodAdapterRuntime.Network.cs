@@ -27,8 +27,8 @@ public sealed partial class DarkwoodAdapterRuntime
         var f1 = Input.GetKey(KeyCode.F1); var f2 = Input.GetKey(KeyCode.F2); var f3 = Input.GetKey(KeyCode.F3); var f8 = Input.GetKey(KeyCode.F8);
         try
         {
-            if (f1 && !f1WasDown) StartHost();
-            if (f2 && !f2WasDown) ConnectClient();
+            if (f1 && !f1WasDown && !IsHost && !IsClient) StartHost();
+            if (f2 && !f2WasDown && !InLobby) ConnectClient();
             if (f3 && !f3WasDown) { StopNetwork(); log?.LogInfo("联机会话已停止。"); }
             if (f8 && !f8WasDown) DumpSelectedEntityTrace();
         }
@@ -63,7 +63,7 @@ public sealed partial class DarkwoodAdapterRuntime
         Session.SessionId = clientSession?.HostSessionId ?? Guid.Empty;
         Session.IsMultiplayerActive = true;
         log?.LogInfo($"握手成功。玩家 ID：{clientSession?.PeerId}，主机会话：{clientSession?.HostSessionId}。");
-        clientSession?.Send(ProtocolMessageType.SaveTransferRequest,ReplicationProtocolCodec.Encode(new SaveTransferRequest(Guid.NewGuid())));
+        // Wait for the host to admit this peer after the world is stable.
     }
     private void OnHandshakeFailed(string error)
     {
@@ -75,6 +75,7 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         var key = "player";
         if (hostSession != null && hostSession.TryGetPeerGuestKey(connectionId, out var guestKey) && !string.IsNullOrWhiteSpace(guestKey)) key = DarkwoodPlayerService.NormalizeGuestKey(guestKey);
+        if (Lobby?.Join(connectionId, key) == true) lobbyDirty = true;
         Players.SetGuestKey(connectionId, key);
         if (entry.Waiting) PublishEntry();
         log?.LogInfo($"已接受玩家连接：{connectionId}（身份 {key}）。");
@@ -82,6 +83,7 @@ public sealed partial class DarkwoodAdapterRuntime
     private void OnPeerRejected(int connectionId, string error) => log?.LogWarning($"已拒绝玩家连接 {connectionId}：{error}");
     private void OnPeerDisconnected(int connectionId)
     {
+        if (Lobby?.Leave(connectionId) == true) lobbyDirty = true;
         chapterPeers.Remove(connectionId);
         guestDrags.Remove(connectionId);
         flowSequence.Remove(connectionId);
@@ -98,6 +100,12 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         try
         {
+            if (envelope.MessageType == ProtocolMessageType.LobbyReady)
+            {
+                if (Lobby?.SetReady(peer, envelope.Payload) == true) lobbyDirty = true;
+                return;
+            }
+            if (Lobby?.Admitted(peer) != true) return;
             if (!(TestAgent != null && envelope.MessageType == ProtocolMessageType.TestControl) &&
                 !HostMessagePolicy.Accepts(envelope.MessageType, readyPeers.Contains(peer), Players.IsInventoryBootstrapReady(peer)))
             {
@@ -115,6 +123,18 @@ public sealed partial class DarkwoodAdapterRuntime
         try
         {
             if (returnChapter.Length != 0) return;
+            if (envelope.MessageType == ProtocolMessageType.LobbyRoster)
+            {
+                Lobby = RoomLobby.Decode(envelope.Payload, LocalPeerId);
+                return;
+            }
+            if (envelope.MessageType == ProtocolMessageType.LobbyEnter)
+            {
+                if (Lobby?.Started != true || !Lobby.Members.Any(m => m.Id == LocalPeerId && m.Ready)) return;
+                Lobby = null;
+                clientSession?.Send(ProtocolMessageType.SaveTransferRequest, ReplicationProtocolCodec.Encode(new SaveTransferRequest(Guid.NewGuid())));
+                return;
+            }
             if(!DispatchToRouter(new PeerContext(0,true),envelope))
                 log?.LogWarning($"客户端收到未注册的消息类型 {envelope.MessageType}，已忽略。");
         }

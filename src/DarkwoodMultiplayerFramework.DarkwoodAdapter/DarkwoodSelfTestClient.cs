@@ -164,14 +164,16 @@ public sealed class DarkwoodSelfTestClient : MonoBehaviour
     {
         handshook = true;
         SelfTestLog($"✓ 握手成功。玩家 ID：{session?.PeerId}，主机会话：{session?.HostSessionId}。");
-        session?.Send(ProtocolMessageType.SaveTransferRequest, ReplicationProtocolCodec.Encode(new SaveTransferRequest(Guid.NewGuid())));
+        session?.Send(ProtocolMessageType.LobbyReady, new byte[] { 1 });
     }
 
     private void OnMessage(ProtocolEnvelope envelope)
     {
         try
         {
-            if (envelope.MessageType == ProtocolMessageType.SaveTransferManifest)
+            if (envelope.MessageType == ProtocolMessageType.LobbyEnter)
+                session?.Send(ProtocolMessageType.SaveTransferRequest, ReplicationProtocolCodec.Encode(new SaveTransferRequest(Guid.NewGuid())));
+            else if (envelope.MessageType == ProtocolMessageType.SaveTransferManifest)
             {
                 saveManifest = ReplicationProtocolCodec.DecodeSaveTransferManifest(envelope.Payload);
                 saveAssembler = new ChunkTransferAssembler(saveManifest.TransferId, saveManifest.TotalBytes, saveManifest.ChunkCount, saveManifest.Sha256);

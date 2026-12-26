@@ -48,14 +48,23 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     private GUIStyle? errorStyle;
     private Font? uiFont;
 
+    private bool wasInLobby;
     private void Update()
     {
         TickAutoTest();
+        var inLobby = DarkwoodAdapterRuntime.Instance?.InLobby == true;
+        if (inLobby != wasInLobby)
+        {
+            wasInLobby = inLobby;
+            scrollPosition = Vector2.zero;
+            var show = inLobby || DarkwoodAdapterRuntime.Instance?.State == ConnectionState.Failed;
+            if (visible != show) SetVisible(show);
+        }
         var f6 = Input.GetKey(KeyCode.F6);
-        if (f6 && !f6WasDown) SetVisible(!visible);
+        if (!inLobby && f6 && !f6WasDown) SetVisible(!visible);
         f6WasDown = f6;
         var f9 = Input.GetKey(KeyCode.F9);
-        if (f9 && !f9WasDown) TryQuickLoad();
+        if (!inLobby && f9 && !f9WasDown) TryQuickLoad();
         f9WasDown = f9;
     }
 
@@ -73,6 +82,13 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         if (autoTestRole != "host" && autoTestRole != "client") return;
         var runtime = DarkwoodAdapterRuntime.Instance;
         if (runtime == null) return;
+        if (runtime.InLobby && runtime.Lobby != null)
+        {
+            if (autoTestRole == "host" && runtime.CanLaunch && runtime.Lobby.Members.Count > 1) runtime.LaunchRoom();
+            if (autoTestRole == "client" && runtime.IsClient && runtime.Lobby.Members.Any(m => m.Id == runtime.LocalPeerId && !m.Ready))
+                runtime.SetLobbyReady(true);
+            return;
+        }
         var scene = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name;
         if (autoTestRole == "host")
         {
@@ -235,6 +251,46 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             .Replace("（", " (").Replace("）", ")");
     }
 
+    private void DrawLobby(DarkwoodAdapterRuntime runtime)
+    {
+        var room = runtime.Lobby!;
+        var local = room.Members.First(m => m.Id == runtime.LocalPeerId);
+        GUILayout.Space(10f);
+        GUILayout.Label(L("联机大厅", "Room lobby") + $"    {room.Members.Count} / {room.Capacity}", titleStyle!);
+        GUILayout.Label($"TCP   {runtime.SessionPort}", mutedStyle!);
+        foreach (var m in room.Members)
+        {
+            GUILayout.BeginHorizontal(GUI.skin.box, GUILayout.Height(30f));
+            GUILayout.Label(m.Name + (m == local ? L("  (你)", "  (you)") : ""), GUILayout.ExpandWidth(true));
+            GUILayout.Label(m.Id == 0 ? L("房主", "Host") : m.Ready ? L("已准备", "Ready") : L("未准备", "Not ready"),
+                m.Ready ? statusStyle! : mutedStyle!, GUILayout.Width(90f));
+            GUILayout.EndHorizontal();
+        }
+        GUILayout.Space(10f);
+        if (runtime.IsHost)
+        {
+            GUILayout.Label(!room.CanStart ? L("等待所有访客准备", "Waiting for all guests") :
+                DarkwoodAdapterRuntime.HostWorldLoaded ? L("确认后进入当前世界", "Continue in the current world") :
+                L("确认后请在游戏主菜单选择存档", "After confirming, choose a save in the main menu"), statusStyle!);
+            var enabled = GUI.enabled;
+            GUI.enabled = enabled && runtime.CanLaunch;
+            if (GUILayout.Button(L("确认开始", "Start game"), GUILayout.Height(36f))) runtime.LaunchRoom();
+            GUI.enabled = enabled;
+        }
+        else
+        {
+            if (!room.Started || !local.Ready)
+            {
+                if (GUILayout.Button(local.Ready ? L("取消准备", "Unready") : L("准备", "Ready"), GUILayout.Height(36f)))
+                    runtime.SetLobbyReady(!local.Ready);
+            }
+            if (local.Ready) GUILayout.Label(room.Started ? L("等待房主加载存档…", "Waiting for the host to load…") :
+                L("等待房主确认开始", "Waiting for the host to start"), statusStyle!);
+        }
+        if (GUILayout.Button(runtime.IsHost ? L("解散房间", "Close room") : L("退出大厅", "Leave lobby"), GUILayout.Height(30f)))
+            runtime.StopNetwork();
+    }
+
     private void DrawWindow(int id)
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
@@ -251,6 +307,15 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             if (GUI.Button(new Rect(x + 62f, 8f, 74f, 28f), "English")) SelectLanguage("en");
         }
         GUILayout.Label(L("DARKWOOD 联机框架", "DARKWOOD CO-OP"), titleStyle!);
+        if (runtime?.InLobby == true)
+        {
+            scrollPosition = GUILayout.BeginScrollView(scrollPosition, false, true, GUILayout.ExpandHeight(true));
+            DrawLobby(runtime);
+            GUILayout.EndScrollView();
+            GUILayout.EndVertical();
+            GUI.DragWindow(new Rect(0f, 0f, x, 42f));
+            return;
+        }
         GUILayout.Label(Plugin.DisplayVersion + L("  |  F6 关闭", "  ·  F6 Close"), mutedStyle!);
         GUILayout.Space(8f);
 
@@ -265,7 +330,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
 
         GUILayout.Label(L("联机人数（含主机；新生成的柜子物品倍率）", "Players including host (scales new container loot)"));
         GUILayout.BeginHorizontal();
-        for (var players = 1; players <= 4; players++)
+        for (var players = 2; players <= 8; players++)
         {
             var oldEnabled = GUI.enabled;
             GUI.enabled = oldEnabled && runtime != null && !runtime.IsHost && !runtime.IsClient;
@@ -277,7 +342,10 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
 
         GUILayout.BeginHorizontal();
         if (GUILayout.Button(L("保存", "Save"), GUILayout.Height(30f))) Save(runtime);
+        var beforeHost = GUI.enabled;
+        GUI.enabled = beforeHost && runtime != null && !runtime.IsHost && !runtime.IsClient;
         if (GUILayout.Button(L("创建", "Host"), GUILayout.Height(30f))) { if (Save(runtime)) Run(runtime, true); }
+        GUI.enabled = beforeHost;
         // A failed attempt before ServerHello can safely start a new transport.
         // Never interrupt a save transfer or world load with another Join.
         var retry = runtime?.CanRetryJoin == true;
@@ -331,7 +399,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             if (runtime.State != ConnectionState.Ready) return L($"正在启动 TCP 监听（端口 {runtime.SessionPort}）……", $"Opening TCP port {runtime.SessionPort}…");
             return DarkwoodAdapterRuntime.HostWorldLoaded
                 ? L($"正在监听 TCP {runtime.SessionPort}。使用 Radmin 时，请让队友填写你在 Radmin 中的 IP 地址。", $"Listening on TCP {runtime.SessionPort}. On Radmin, share your Radmin IP with your teammates.")
-                : L($"正在监听 TCP {runtime.SessionPort}。请先读档，等待世界加载完成后再让队友加入。", $"Listening on TCP {runtime.SessionPort}. Load a save and wait for the world to load before others join.");
+                : L($"正在监听 TCP {runtime.SessionPort}。请在主菜单选择存档，加载完成后，已准备的队友将自动进入。", $"Listening on TCP {runtime.SessionPort}. Select a save in the main menu. Ready guests will join when the world loads.");
         }
         if (runtime.IsClient)
         {
