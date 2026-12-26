@@ -62,7 +62,7 @@ public sealed class ClientHandshakeSession : IDisposable
         {
             var code = error.GetBaseException() is SocketException socket
                 ? ConnectionErrors.SocketCode(socket.SocketErrorCode) : "TCP_CONNECT_FAILED";
-            Fail(code + ": " + error.GetBaseException().Message);
+            Fail((transport is SteamP2pClientTransport ? "STEAM_CONNECT_FAILED" : code) + ": " + error.GetBaseException().Message);
         }
     }
     public void Tick(int processLimit = 100)
@@ -71,9 +71,9 @@ public sealed class ClientHandshakeSession : IDisposable
         transport.Tick(processLimit);
         var state = Session.Lifecycle.State;
         if (state == ConnectionState.Connecting && phaseTimer.Elapsed >= ConnectTimeout)
-            Fail("TCP_CONNECT_TIMEOUT");
+            Fail(transport is SteamP2pClientTransport ? "STEAM_CONNECT_TIMEOUT" : "TCP_CONNECT_TIMEOUT");
         else if (state == ConnectionState.VersionChecking && phaseTimer.Elapsed >= HandshakeTimeout)
-            Fail("HANDSHAKE_TIMEOUT");
+            Fail(transport is SteamP2pClientTransport ? "STEAM_HANDSHAKE_TIMEOUT" : "HANDSHAKE_TIMEOUT");
     }
     public void Stop()
     {
@@ -145,7 +145,7 @@ public sealed class ClientHandshakeSession : IDisposable
         if (state == ConnectionState.Stopping || state == ConnectionState.Disconnected || state == ConnectionState.Failed) return;
         if (state == ConnectionState.Connecting)
             Fail((transport as IConnectErrorSource)?.ConnectError ?? "TCP_CONNECT_FAILED");
-        else if (state == ConnectionState.VersionChecking) Fail("HANDSHAKE_DISCONNECTED");
+        else if (state == ConnectionState.VersionChecking) Fail(transport is SteamP2pClientTransport ? "STEAM_HANDSHAKE_DISCONNECTED" : "HANDSHAKE_DISCONNECTED");
         else Fail("TRANSPORT_DISCONNECTED");
     }
     private void Send(ProtocolMessageType type, Guid sessionId, byte[] payload, TransportChannel channel)

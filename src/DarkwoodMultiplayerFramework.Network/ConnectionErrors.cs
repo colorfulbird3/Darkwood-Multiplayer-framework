@@ -42,6 +42,10 @@ public static class ConnectionErrors
         var code = Code(error);
         var message = code switch
         {
+            "STEAM_HANDSHAKE_TIMEOUT" => english ? "Steam connected but the host did not respond to the handshake." : "Steam 已连接，但等待主机握手超时。请确认主机游戏仍在响应。",
+            "STEAM_HANDSHAKE_DISCONNECTED" => english ? "Steam disconnected during handshake. Check available slots and matching builds." : "Steam 连接在握手期间中断。请确认房间仍有空位，双方安装包一致。",
+            "STEAM_CONNECT_FAILED" => english ? "Cannot join via Steam. Check both accounts are online, friends and the room is open." : "Steam 好友连接失败。请确认双方在线、主机已就绪、允许好友加入且有空位。",
+            "STEAM_CONNECT_TIMEOUT" => english ? "Steam P2P timed out. Check Steam connectivity and retry." : "Steam P2P 连接超时。请检查 Steam 网络状态，再从好友列表重试。",
             "TCP_CONNECTION_REFUSED" => english ? $"Connection refused on TCP {port}. Check the address and ask the host to start listening." : $"对方拒绝了 TCP 连接（端口 {port}）。请让主机确认已创建房间并正在监听这个端口，再核对主机地址。",
             "TCP_CONNECT_FAILED" or "TRANSPORT_CONNECT_FAILED" => english ? $"Cannot reach TCP {port}. Check the address, port and Radmin network." : $"无法连接主机的 TCP 端口 {port}。请核对地址和端口，确认主机已开始监听。使用 Radmin 时请加入同一网络。",
             "TCP_CONNECT_TIMEOUT" => english ? $"TCP {port} timed out. Check connectivity and the host firewall." : $"连接主机超时（TCP {port}）。请检查网络是否互通，以及主机防火墙是否允许该端口入站。",

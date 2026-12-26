@@ -25,6 +25,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     private Rect windowRect = new Rect(40f, 20f, 430f, 520f);
     private Vector2 scrollPosition;
     private bool visible;
+    private bool closeAfterSteamJoin;
     internal bool IsVisible => visible;
     private bool f6WasDown;
     private bool f9WasDown;
@@ -51,6 +52,8 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     private void Update()
     {
         TickAutoTest();
+        if (closeAfterSteamJoin && DarkwoodAdapterRuntime.Instance?.State == ConnectionState.Ready)
+            SetVisible(false);
         var f6 = Input.GetKey(KeyCode.F6);
         if (f6 && !f6WasDown) SetVisible(!visible);
         f6WasDown = f6;
@@ -169,9 +172,18 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         }
     }
 
+    internal void ShowSteamJoin()
+    {
+        notice = string.Empty;
+        if (visible) return;
+        SetVisible(true);
+        closeAfterSteamJoin = true;
+    }
+
     private void SetVisible(bool next)
     {
         visible = next;
+        if (!next) closeAfterSteamJoin = false;
         DarkwoodAdapterRuntime.LogMessage(next ? L("联机面板已显示（F6）。", "Panel open (F6).") : L("联机面板已隐藏（F6）。", "Panel hidden (F6)."));
         if (visible)
         {
@@ -256,7 +268,16 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
 
         scrollPosition = GUILayout.BeginScrollView(scrollPosition, false, true, GUILayout.ExpandHeight(true));
 
-        GUILayout.Label(L("主机地址（加入时填写，127.0.0.1 仅限本机）", "Host address (127.0.0.1 only works locally)"));
+        if (runtime != null)
+        {
+            var old = GUI.enabled;
+            GUI.enabled = old && !runtime.IsHost && !runtime.IsClient;
+            var allowed = GUILayout.Toggle(runtime.AllowSteamFriends, L("启用 Steam P2P，开房后允许好友右键加入","Steam P2P · Allow friends to join your room"));
+            GUI.enabled = old;
+            if (allowed != runtime.AllowSteamFriends) runtime.AllowSteamFriends = allowed;
+            GUILayout.Label(runtime.SteamStatus, mutedStyle!);
+        }
+        GUILayout.Label(L("主机 IP 或 SteamID64（通过好友列表加入时无需填写）","IP or SteamID64 (optional for friend joins)"));
         address = GUILayout.TextField(address, 128);
         GUILayout.Label(L("TCP 端口", "TCP port"));
         port = GUILayout.TextField(port, 5);
@@ -284,7 +305,10 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         var joinEnabled = retry || (runtime != null && !runtime.IsHost && !runtime.IsClient && runtime.State == ConnectionState.Disconnected);
         var oldGuiEnabled = GUI.enabled;
         GUI.enabled = oldGuiEnabled && joinEnabled;
-        if (GUILayout.Button(retry ? L("重试加入", "Retry") : L("加入", "Join"), GUILayout.Height(30f))) { if (Save(runtime)) Run(runtime, false); }
+        if (GUILayout.Button(retry ? L("重试加入","Retry") : L("加入","Join"), GUILayout.Height(30f)))
+        {
+            if ((retry && runtime?.UsingSteam == true) || Save(runtime)) Run(runtime, false);
+        }
         GUI.enabled = oldGuiEnabled;
         if (GUILayout.Button(L("停止", "Stop"), GUILayout.Height(30f))) { runtime?.StopNetwork(); notice = L("联机会话已停止。", "Session stopped."); }
         GUILayout.EndHorizontal();
@@ -302,8 +326,8 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             GUILayout.Label(L("角色        ", "Role        ") + (runtime.IsHost ? L("主机", "Host") : runtime.IsClient ? L("客户端", "Client") : L("离线", "Offline")));
             GUILayout.Label(L("状态        ", "State        ") + (English ? System.Text.RegularExpressions.Regex.Replace(runtime.State.ToString(), "([a-z])([A-Z])", "$1 $2") : runtime.StateDisplay));
             if (!string.IsNullOrEmpty(runtime.TransferProgress)) GUILayout.Label(L("进度        ", "Progress        ") + ProgressText(runtime.TransferProgress), mutedStyle!);
-            if (runtime.IsHost) GUILayout.Label(L("主机端口    TCP ", "Listening on TCP ") + runtime.SessionPort);
-            else if (runtime.IsClient) GUILayout.Label(L("连接地址    ", "Server    ") + runtime.SessionAddress + ":" + runtime.SessionPort);
+            if (runtime.IsHost) GUILayout.Label(L("监听端口    ", "Listening on ") + (runtime.TcpListening ? "TCP " : "Steam ") + runtime.SessionPort);
+            else if (runtime.IsClient) GUILayout.Label(runtime.UsingSteam ? L("连接方式    Steam P2P","Transport    Steam P2P") : L("连接地址    ", "Server    ") + runtime.SessionAddress + ":" + runtime.SessionPort);
             GUILayout.Label(L("玩家 ID     ", "Player ID     ") + runtime.LocalPeerId);
             if (runtime.IsHost) GUILayout.Label(L("就绪玩家    ", "Ready players    ") + runtime.ReadyPeerCount);
             GUILayout.Label(L("场景        ", "Scene        ") + runtime.CurrentScene);
@@ -328,13 +352,16 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
             return ConnectionErrors.Describe(runtime.SessionError, runtime.SessionPort, English);
         if (runtime.IsHost)
         {
-            if (runtime.State != ConnectionState.Ready) return L($"正在启动 TCP 监听（端口 {runtime.SessionPort}）……", $"Opening TCP port {runtime.SessionPort}…");
+            if (runtime.State != ConnectionState.Ready) return L($"正在启动 联机监听（端口 {runtime.SessionPort}）……", $"Opening port {runtime.SessionPort}…");
+            if (!runtime.TcpListening) return L("TCP 不可用，请通过 Steam 好友列表加入。","TCP unavailable. Join via Steam Friends.");
             return DarkwoodAdapterRuntime.HostWorldLoaded
                 ? L($"正在监听 TCP {runtime.SessionPort}。使用 Radmin 时，请让队友填写你在 Radmin 中的 IP 地址。", $"Listening on TCP {runtime.SessionPort}. On Radmin, share your Radmin IP with your teammates.")
                 : L($"正在监听 TCP {runtime.SessionPort}。请先读档，等待世界加载完成后再让队友加入。", $"Listening on TCP {runtime.SessionPort}. Load a save and wait for the world to load before others join.");
         }
         if (runtime.IsClient)
         {
+            if (runtime.UsingSteam && runtime.State == ConnectionState.Connecting) return L("正在通过 Steam P2P 连接好友……","Connecting via Steam P2P…");
+            if (runtime.UsingSteam && runtime.State == ConnectionState.VersionChecking) return L("Steam 已连接，正在核对联机版本……","Connected via Steam. Verifying versions…");
             if (runtime.State == ConnectionState.Connecting) return L($"正在连接主机的 TCP 端口 {runtime.SessionPort}……", $"Connecting to TCP port {runtime.SessionPort}…");
             if (runtime.State == ConnectionState.VersionChecking) return L("TCP 已接通，正在等待主机确认联机版本……", "Connected. Waiting for the host to verify the version…");
             if (runtime.State == ConnectionState.Ready) return L("联机已就绪。", "Ready to play.");
@@ -363,7 +390,7 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
     private void Run(DarkwoodAdapterRuntime? runtime, bool host)
     {
         notice = string.Empty;
-        try { if (host) runtime?.StartHost(); else runtime?.ConnectClient(); }
+        try { if (host) runtime?.StartHost(); else if (runtime?.CanRetryJoin == true) runtime.RetryJoin(); else runtime?.ConnectClient(); }
         catch (Exception error)
         {
             notice = host ? L("无法创建主机，请查看 BepInEx 日志。", "Hosting failed. Check the BepInEx log.") : L("无法启动连接，请查看 BepInEx 日志。", "Connection failed. Check the BepInEx log.");
