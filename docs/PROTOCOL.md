@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | TransportRegistry.ApiVersion | 1 | 本机插件契约 / Local extension contract |
 | ProtocolVersions.EnvelopeProtocol | 3 | 二进制信封协议 / Envelope protocol |
-| ProtocolVersions.Framework | 0.8.9.18-pre.5 | 握手框架协议 / Handshake protocol |
+| ProtocolVersions.Framework | 0.8.9.19-lobby.1 | 握手框架协议 / Handshake protocol |
 
 [协议常量 / Constants](../src/DarkwoodMultiplayerFramework.Protocol/Common/ReplicationProtocol.cs) 与发布标签独立。即使版本菜单显示相同，构建也可能不同。扩展 API v1 不增加网络消息或握手字段。
 
@@ -55,3 +55,10 @@ Source hashes use file bytes, including line endings. Distribute a single clean 
 The 38-byte header carries magic, header version, protocol, message type, flags, sequence, payload length and session GUID, in that order. The codec limit is 16 MiB. Telepathy limits each complete message, header included, to 256 KiB.
 
 握手和摘要用于兼容性与一致性检查。仅与可信队友联机。Identity checks detect incompatibility. They do not authenticate a remote player or encrypt traffic. Use trusted peers.
+
+
+## 大厅准入 / Lobby admission
+
+ServerHello 只表示握手完成。房主广播 LobbyRoster (4)，访客通过 LobbyReady (5) 提交自己的准备状态。房主确认且世界稳定后，按连接发送一次 LobbyEnter (6)，此后才接受该访客的 SaveTransferRequest。断线移除席位，重连必须重新准备。
+
+ServerHello completes the handshake. LobbyRoster (4) carries the host roster. LobbyReady (5) changes only the sender’s state. After confirmation and world stabilization the host sends LobbyEnter (6) once per ready connection. Earlier save requests are ignored. Disconnecting clears the seat and admission.

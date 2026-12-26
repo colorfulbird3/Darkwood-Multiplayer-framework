@@ -16,7 +16,15 @@ DMF adds TCP co-op to Darkwood. Explore the host’s world, revive teammates and
 
 DMF 无需 DMM。想分别管理单人和联机模组时，可选用 DMM。DMM is optional and lets you switch between solo and co-op setups.
 
-[0.8.9.4-pre.7](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases/tag/v0.8.9.4-pre.7) 是预发布版。房主和访客请使用同一安装包。This is a prerelease. Everyone in the session must install the same build.
+[0.8.9.4-pre.8](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases/tag/v0.8.9.4-pre.8) 是预发布版。房主和访客请使用同一安装包。This is a prerelease. Everyone in the session must install the same build.
+
+## 2–8 人大厅 / Lobby
+
+F6 设置 → F1 开房 / F2 加入 → 访客准备 → 房主确认 → 原版菜单选档。全员更新后再联机，旧版无法加入。
+
+Configure with F6, host with F1 or join with F2. Guests ready up before the host confirms and chooses a save. Update every client first.
+
+[操作、兼容性与测试范围 / Setup, compatibility and testing](RELEASE-NOTES-0.8.9.4-pre.8.md)
 
 ## What it does
 
