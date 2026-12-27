@@ -24,6 +24,25 @@ F6 设置 → F1 开房 / F2 加入 → 访客准备 → 房主确认 → 原版
 
 Configure with F6, host with F1 or join with F2. Guests ready up before the host confirms and chooses a save. Update every client first.
 
+![房主视角，2/8 人，访客已准备 / Host view, 2 of 8 players, guest ready](docs/lobby/host-ready.png)
+
+<details>
+<summary>访客准备、房主选档与等待载入 / Ready up, choose a save and join</summary>
+
+**1. 访客点击「准备」。 / The guest selects Ready.**
+
+![访客视角 / Guest view](docs/lobby/client-waiting.png)
+
+**2. 房主点击「确认开始」，再从主菜单进入存档选择。 / The host confirms, then opens the save menu from the main menu.**
+
+![房主选档 / Host save selection](docs/lobby/host-slots.png)
+
+**3. 访客留在大厅，等房主载入后自动加入。 / Guests stay in the lobby and join automatically once the host loads the save.**
+
+![访客等待载入 / Guest waiting for the host](docs/lobby/client-loading.png)
+
+</details>
+
 [操作、兼容性与测试范围 / Setup, compatibility and testing](RELEASE-NOTES-0.8.9.4-pre.8.md)
 
 ## What it does
