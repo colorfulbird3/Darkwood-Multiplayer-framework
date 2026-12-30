@@ -69,6 +69,7 @@ public sealed class DarkwoodEntityReplication
     public ApplyStats ApplySnapshot(EntityStateWire[] states)
     {
         var seen = new HashSet<EntityId>();
+        var optionalMissing = new HashSet<EntityId>();
         ownerRefs.Clear();
         foreach (var state in states)
         {
@@ -76,7 +77,14 @@ public sealed class DarkwoodEntityReplication
             if (!seen.Add(id)) throw new InvalidDataException($"Duplicate snapshot entity {id}");
             if (!entities.TryGetValue(id, out var target) || target == null)
             {
-                if (state.Payloads.Length > 0) throw new InvalidDataException($"Unbound typed entity {id}");
+                if (state.Payloads.Length > 0)
+                {
+                    if (entities.ContainsKey(id) || !descriptorByEntity.TryGetValue(id, out var entry) ||
+                        !OptionalScenery.CanOmit(entry, state) || optionalMissing.Count >= 4)
+                        throw new InvalidDataException($"Unbound typed entity {DescribeMissing(id, state)}");
+                    optionalMissing.Add(id);
+                    DarkwoodAdapterRuntime.Instance?.log?.LogWarning($"[SNAPSHOT] Missing optional scenery {entry.Describe()}");
+                }
                 continue;
             }
             if (state.Kind != DarkwoodEntityStateAdapter.Kind(target)) throw new InvalidDataException($"Wrong snapshot kind {id}");
@@ -92,6 +100,7 @@ public sealed class DarkwoodEntityReplication
         {
             if (state.Payloads.Length == 0) continue;
             var id = new EntityId(state.Value, state.Persistent);
+            if (optionalMissing.Contains(id)) continue;
             var actual = CaptureStatePayloads(id, entities[id]);
             foreach (var p in state.Payloads)
                 if (!actual.Any(a => a.Schema == p.Schema && BytesEqual(a.Data, p.Data)))
@@ -422,6 +431,8 @@ public sealed class DarkwoodEntityReplication
     {
         RestoreSimulation();
         entities.Clear();bindings.Clear();last.Clear();targets.Clear();lastInventories.Clear();containerRevisions.Clear();ownerRefs.Clear();lastStateSync.Clear();deadCharacters.Clear();descriptorByEntity.Clear();
+        foreach (var descriptor in entries)
+            descriptorByEntity.Add(new EntityId(descriptor.EntityValue, true), descriptor);
         foreach(var pair in outcome.Pairs)
         {
             var entry=entries[pair.EntryIndex];
@@ -430,7 +441,6 @@ public sealed class DarkwoodEntityReplication
             var id=new EntityId(entry.EntityValue,true);
             entities[id]=component;
             bindings[id]=WorldEntityBinding.FromComponent(id,component);
-            descriptorByEntity[id]=entry;
         }
     }
     /// <summary>客户端：绑定完成后冻结未匹配到任何权威 ID 的本地 Character（禁止静默本地模拟）。</summary>
