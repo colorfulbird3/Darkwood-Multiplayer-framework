@@ -11,6 +11,11 @@ public sealed class DarkwoodEntityScanner
     public IEnumerable<Component> ScanScene()
     {
         var seen = new HashSet<int>();
+        // Cold restoration can put the host inside a dream before the joining
+        // peer has received its initial WorldFlow. Bind these via InstanceId.
+        var dreams = Singleton<Dreams>.Instance;
+        var storyRoot = dreams != null && dreams.preset != null && dreams.dreamLocation != null &&
+            InstanceEntry.StoryStart(dreams.preset.name).Length > 0 ? dreams.dreamLocation.transform : null;
         foreach (var root in UnityEngine.SceneManagement.SceneManager.GetActiveScene().GetRootGameObjects())
         {
             // Loot preparation yields between batches. A chapter or dream transition
@@ -29,6 +34,7 @@ public sealed class DarkwoodEntityScanner
                 if (!isTarget && component is ItemLight && component.GetComponentInParent<Item>() == null)
                     isTarget = true;
                 if (!isTarget) continue;
+                if (storyRoot != null && component.transform.IsChildOf(storyRoot)) continue;
                 if (component is Character && component.GetComponentInParent<Player>() != null)
                     continue;
                 if (component is Inventory && component.GetComponentInParent<Player>() != null)

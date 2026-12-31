@@ -23,7 +23,7 @@ public sealed partial class DarkwoodAdapterRuntime
     // invalidate the other players' current entity and inventory revisions.
     private void TickLocationBindings()
     {
-        if (!PartyActive) return;
+        if (!PartyActive || (IsHost && readyPeers.Count == 0)) return;
         var outside = Singleton<OutsideLocations>.Instance;
         if (outside == null || outside.loading || Singleton<Dreams>.Instance?.switchingDream == true) return;
         var name = outside.currentLocationName;
