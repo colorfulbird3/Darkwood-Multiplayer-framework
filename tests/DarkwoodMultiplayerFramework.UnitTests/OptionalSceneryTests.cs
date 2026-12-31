@@ -25,4 +25,16 @@ public class OptionalSceneryTests
         Assert.False(Check(schema: 7));
         Assert.Throws<InvalidDataException>(() => Check(size: 12));
     }
+    [Fact] public void ChapterOneTrailerJoinRegression()
+    {
+        const ulong id = 18387863755218448262UL;
+        const string name = "deadbody_animal_border_main_cottageTrailer_01";
+        var entry = new EntityBindingEntryWire(id, EntityKindWire.Item, "Item", 2928,
+            "TRAILER!#0/" + name + "#0", name, 10304, 0, -3100);
+        var item = new EntityStatePayload(TypedWorldState.Item, new byte[13]);
+        EntityStateWire State(params EntityStatePayload[] payloads) =>
+            new EntityStateWire(id, true, EntityKindWire.Item, 10304,0,-3100,0,0,0,1,0,0,0,0,"",0,1,payloads);
+        Assert.True(OptionalScenery.CanOmit(entry, State(item)));
+        Assert.False(OptionalScenery.CanOmit(entry, State(item, new EntityStatePayload(TypedWorldState.Light, new byte[7]))));
+    }
 }
