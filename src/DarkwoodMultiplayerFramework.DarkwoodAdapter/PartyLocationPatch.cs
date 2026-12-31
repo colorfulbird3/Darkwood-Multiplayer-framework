@@ -170,3 +170,54 @@ internal static class PartyCutsceneCallbackPatch
         }
     }
 }
+
+
+// The vanilla counter is persisted and never decremented by destroyDream.
+// Once exhausted, borrow an unoccupied anchor for this spawn only. Keep the
+// high-water mark so a later spawn cannot overwrite a higher occupied slot.
+[HarmonyPatch(typeof(OutsideLocations), nameof(OutsideLocations.spawnLocation))]
+internal static class PartyLocationCapacityPatch
+{
+    private static void Postfix(OutsideLocations __instance, ref IEnumerator __result,
+        System.Collections.Generic.List<Vector3> ___locationPositions)
+    {
+        if (DarkwoodAdapterRuntime.Instance?.IsPartyLocation != true ||
+            __instance.actualSpawnedLocationsCount < ___locationPositions.Count) return;
+        __result = Borrow(__instance, ___locationPositions, __result);
+    }
+
+    private static IEnumerator Borrow(OutsideLocations outside,
+        System.Collections.Generic.List<Vector3> anchors, IEnumerator original)
+    {
+        var high = outside.actualSpawnedLocationsCount;
+        int slot = -1;
+        for (var i = 0; i < anchors.Count; i++)
+        {
+            bool busy = false;
+            foreach (var loc in outside.spawnedLocations.Values)
+            {
+                if (loc == null) continue;
+                var delta = loc.transform.position - anchors[i];
+                if (Mathf.Abs(delta.x) < 12500f && Mathf.Abs(delta.z) < 12500f) { busy = true; break; }
+            }
+            if (!busy) { slot = i; break; }
+        }
+        if (slot < 0) throw new System.InvalidOperationException("No free multiplayer location anchor");
+        DarkwoodAdapterRuntime.LogMessage($"[INSTANCE] reuse anchor={slot} count={high}");
+        // Never leave a borrowed index visible across frames or save operations.
+        var cursor = slot;
+        while (true)
+        {
+            bool more;
+            outside.actualSpawnedLocationsCount = cursor;
+            try { more = original.MoveNext(); }
+            finally
+            {
+                cursor = outside.actualSpawnedLocationsCount;
+                outside.actualSpawnedLocationsCount = high;
+            }
+            if (!more) yield break;
+            yield return original.Current;
+        }
+    }
+}
