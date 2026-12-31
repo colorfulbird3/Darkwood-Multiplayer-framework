@@ -14,9 +14,15 @@ public sealed class InstanceEntry
     public bool Waiting => Count != 0;
     public bool HasVote(int player) => votes.Contains(player);
 
+    public static string StoryStart(string preset) => preset switch
+    {
+        "dream_doctor_01" or "dream_doctor_02" => "dream_doctor_01",
+        "dream_oneChance_01_2" => preset,
+        _ => ""
+    };
+
     public static bool IsStoryDream(string entrance, string destination) =>
-        (destination == "dream_doctor_01" || destination == "dream_doctor_02" ||
-         destination == "dream_oneChance_01_2") &&
+        StoryStart(destination).Length != 0 &&
         (entrance == "movie:" + destination || entrance == "dream:" + destination);
 
     public bool Vote(int round, int player, string entrance, string destination)
@@ -88,4 +94,25 @@ public sealed class PendingStoveDream
     }
 
     public void Clear() => stove = target = "";
+}
+
+public sealed class StoryAttempt
+{
+    private readonly HashSet<int> passed = new();
+    public bool Failed { get; private set; }
+    public bool Active => Failed || passed.Count != 0;
+    public void Report(int peer, bool failed)
+    {
+        if (failed) Failed = true;
+        else passed.Add(peer);
+    }
+    public void Remove(int peer) => passed.Remove(peer);
+    public bool CanResolve(IEnumerable<int> guests)
+    {
+        if (Failed) return true;
+        if (!passed.Contains(0)) return false;
+        foreach (var id in guests) if (!passed.Contains(id)) return false;
+        return true;
+    }
+    public void Reset() { Failed = false; passed.Clear(); }
 }

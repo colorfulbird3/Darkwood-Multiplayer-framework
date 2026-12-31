@@ -81,6 +81,11 @@ public sealed partial class DarkwoodCombatService
 
     private void DownGuest(int peer)
     {
+        if (runtime is DarkwoodAdapterRuntime adapter && adapter.FailStory(peer))
+        {
+            peerHealths[peer] = PeerMaxHealth(peer);
+            return;
+        }
         peerDowned[peer] = true;
         peerHealths[peer] = 0f;
         BroadcastHealth(peer, 0f, PeerMaxHealth(peer), true);
@@ -170,6 +175,7 @@ public sealed partial class DarkwoodCombatService
     public void OnLocalPlayerDowned()
     {
         if (DarkwoodDownedPatch.LocalDowned || DarkwoodDownedPatch.AllDowned) return;
+        if (runtime is DarkwoodAdapterRuntime adapter && adapter.FailStory(0)) return;
         localDownConfirmed = false;
         DarkwoodDownedPatch.EnterLocalDowned();
         runtime.LogWarning("本地玩家倒地！等待队友营救……");

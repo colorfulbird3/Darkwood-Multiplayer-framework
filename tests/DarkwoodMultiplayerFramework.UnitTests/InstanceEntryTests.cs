@@ -10,6 +10,34 @@ namespace DarkwoodMultiplayerFramework.UnitTests;
 public class InstanceEntryTests
 {
     [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(7)]
+    public void StoryFailureOverridesPassesAndClearsForRetry(int failed)
+    {
+        var s = new StoryAttempt();
+        var guests = Enumerable.Range(1,7).ToArray();
+        for (int i=0; i<=7; i++) if (i!=failed) s.Report(i,false);
+        Assert.False(s.CanResolve(guests));
+        s.Report(failed,true);
+        s.Report(failed,false);
+        Assert.True(s.CanResolve(guests));
+        Assert.True(s.Failed);
+        s.Reset();
+        Assert.False(s.Active);
+        foreach (var id in guests) s.Report(id,false);
+        Assert.False(s.CanResolve(guests));
+        s.Report(0,false);
+        Assert.True(s.CanResolve(guests));
+        Assert.False(s.Failed);
+        s.Remove(1);
+        Assert.False(s.CanResolve(guests));
+        Assert.Equal("dream_doctor_01",InstanceEntry.StoryStart("dream_doctor_02"));
+        Assert.Equal("dream_oneChance_01_2",InstanceEntry.StoryStart("dream_oneChance_01_2"));
+        Assert.Equal("",InstanceEntry.StoryStart("dream_home"));
+    }
+
+    [Theory]
     [InlineData("dream_doctor_01")]
     [InlineData("dream_doctor_02")]
     [InlineData("dream_oneChance_01_2")]

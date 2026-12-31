@@ -195,7 +195,8 @@ public sealed partial class DarkwoodAdapterRuntime
             applyingDreamExit = true;
             try { dreams.initiateEndDreaming(); }
             finally { applyingDreamExit = false; }
-            return;
+            // A retry transfers directly into the same preset, without a non-dream frame.
+            if (!storyRetry) return;
         }
         else if (startedDreamCommand != m.Sequence)
             throw new InvalidDataException("Unexpected dream exit");
@@ -307,7 +308,11 @@ public sealed partial class DarkwoodAdapterRuntime
 [HarmonyPatch(typeof(Dreams), nameof(Dreams.startDreaming))]
 internal static class HostDreamStartPatch
 {
-    private static void Postfix(Dreams __instance) => DarkwoodAdapterRuntime.Instance?.SendDream(__instance, DreamCommand.Enter);
+    private static void Postfix(Dreams __instance)
+    {
+        DarkwoodAdapterRuntime.Instance?.ResetStory();
+        DarkwoodAdapterRuntime.Instance?.SendDream(__instance, DreamCommand.Enter);
+    }
 }
 
 [HarmonyPatch(typeof(Dreams), nameof(Dreams.initiateEndDreaming))]
@@ -317,6 +322,7 @@ internal static class HostDreamOutcomePatch
     {
         var runtime = DarkwoodAdapterRuntime.Instance;
         if (runtime == null) return true;
+        if (runtime.InterceptStory(__instance)) return false;
         if (!runtime.AllowDreamExit) return false;
         runtime.SendDream(__instance, DreamCommand.Exit);
         return true;

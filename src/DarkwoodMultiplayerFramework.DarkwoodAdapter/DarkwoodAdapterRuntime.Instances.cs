@@ -96,6 +96,18 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void AcceptEntryVote(int peer, InstanceMessage m)
     {
+        if (m.Op == InstanceOp.Vote && m.Entrance == "story:" + m.Destination)
+        {
+            if (IsHost && readyPeers.Contains(peer) && m.Epoch == worldEpoch && m.Round == entry.Round &&
+                m.Destination == StoryName && StoryName.Length > 0) StoryResult(peer, false);
+            return;
+        }
+        if (m.Op == InstanceOp.Vote && m.Entrance == "failed:" + m.Destination)
+        {
+            if (IsHost && readyPeers.Contains(peer) && m.Epoch == worldEpoch && m.Round == entry.Round &&
+                m.Destination == StoryName && StoryName.Length > 0) StoryResult(peer, true);
+            return;
+        }
         if (m.Op == InstanceOp.Restored)
         {
             if (IsHost && readyPeers.Contains(peer) && m.Epoch == worldEpoch && m.Round == entry.Round)
@@ -159,6 +171,7 @@ public sealed partial class DarkwoodAdapterRuntime
         entrySource = null;
         if (session)
         {
+            ResetStory();
             loadedLocations.Clear();
             pendingLocation = boundLocation = null;
             earnedDream.Clear();
@@ -177,6 +190,7 @@ public sealed partial class DarkwoodAdapterRuntime
     private void TickEntry()
     {
         TickLocationBindings();
+        TickStory();
         if (StoryConfirmation && PartyActive && Input.GetKeyDown(KeyCode.F5) &&
             !global::Core.Paused && Player.Instance != null && !Player.Instance.inMenu() &&
             Singleton<Dreams>.Instance?.dreaming == false)
@@ -195,7 +209,7 @@ public sealed partial class DarkwoodAdapterRuntime
             return;
         }
         if (!entry.CanEnter(readyPeers, ConnectedGuests) || !readyPeers.All(Players.IsInventoryBootstrapReady) ||
-            global::Core.Paused || Player.Instance.inLevelingMenu || Player.Instance.inMenu()) return;
+            global::Core.Paused || Player.Instance == null || Player.Instance.inLevelingMenu || Player.Instance.inMenu()) return;
         // A dream may report completion before its final movie has released
         // the camera and time scale. Do not start a second loading coroutine.
         if (Singleton<Controller>.Instance?.playingCutscene == true ||
@@ -281,7 +295,15 @@ public sealed partial class DarkwoodAdapterRuntime
 
     private void OnGUI()
     {
-        if (entryStatus.Op != InstanceOp.Waiting || Event.current.type != EventType.Repaint) return;
+        if (Event.current.type != EventType.Repaint) return;
+        if ((storyPassed || storyFailed) && !storyResolving && StoryName.Length > 0)
+        {
+            GUI.Box(new Rect(Screen.width/2f - 150f, 18f, 300f, 32f), DarkwoodMultiplayerPanel.English
+                ? (storyFailed ? "Retrying together..." : "Waiting for teammates...")
+                : (storyFailed ? "全队即将重新进入梦境" : "已通过，等待队友通过"));
+            return;
+        }
+        if (entryStatus.Op != InstanceOp.Waiting) return;
         var k = Mathf.Clamp(Screen.height/900f, .85f, 1.6f);
         var prompt = StoryConfirmation
             ? (DarkwoodMultiplayerPanel.English ? "  F5  Confirm dream" : "  F5 确认进入梦境") : "";
