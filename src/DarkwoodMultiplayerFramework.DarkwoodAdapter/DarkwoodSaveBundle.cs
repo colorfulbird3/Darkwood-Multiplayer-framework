@@ -25,7 +25,8 @@ public static class DarkwoodSaveBundle
     // not a loaded room. Let vanilla rebuild it before the registry scan.
     private static byte[] RestoreGuestRoom(byte[] data, string room)
     {
-        if (room != "dream_tutorial_00" && room != "dream_tutorial_01") return data;
+        bool story = DarkwoodMultiplayerFramework.Core.InstanceEntry.StoryStart(room).Length > 0;
+        if (!story && room != "dream_tutorial_00" && room != "dream_tutorial_01") return data;
         using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(Encoding.UTF8.GetString(data).TrimStart('\uFEFF')));
         reader.DateParseHandling = Newtonsoft.Json.DateParseHandling.None;
         var save = Newtonsoft.Json.Linq.JObject.Load(reader);
@@ -35,12 +36,28 @@ public static class DarkwoodSaveBundle
             (string?)outside["currentLocationName"] != room ||
             !(outside["spawnedLocationsKeys"] is Newtonsoft.Json.Linq.JArray keys) ||
             !(outside["spawnedLocationsValuesIDs"] is Newtonsoft.Json.Linq.JArray ids) ||
-            keys.Count != ids.Count || (int?)outside["actualSpawnedLocationsCount"] != keys.Count) return data;
+            keys.Count != ids.Count || !((int?)outside["actualSpawnedLocationsCount"] is int count) ||
+            count < keys.Count || (!story && count != keys.Count)) return data;
         var index = keys.ToList().FindIndex(k => (string?)k == room);
         if (index < 0 || (int?)ids[index] != -1) return data;
         keys.RemoveAt(index);
         ids.RemoveAt(index);
-        outside["actualSpawnedLocationsCount"] = keys.Count;
+        // Discard only the unserializable placeholder. Destroyed rooms still
+        // contribute to the counter. Preserve the borrowed slot at exhaustion.
+        var cursor = count - 1;
+        if (story)
+        {
+            var location = Singleton<Dreams>.Instance.dreamLocation;
+            var anchors = HarmonyLib.AccessTools.Field(typeof(OutsideLocations), "locationPositions")
+                ?.GetValue(Singleton<OutsideLocations>.Instance) as List<UnityEngine.Vector3>;
+            if (anchors != null && count >= anchors.Count && location != null && location.playerSpawn != null)
+            {
+                var pos = location.playerSpawn.transform.position;
+                if (cursor >= anchors.Count || UnityEngine.Mathf.Abs(pos.x - anchors[cursor].x) >= 12500f ||
+                    UnityEngine.Mathf.Abs(pos.z - anchors[cursor].z) >= 12500f) cursor = count;
+            }
+        }
+        outside["actualSpawnedLocationsCount"] = cursor;
         outside["currentLocationName"] = "";
         dream["wantToDream"] = true;
         dream["dreamName"] = room;
