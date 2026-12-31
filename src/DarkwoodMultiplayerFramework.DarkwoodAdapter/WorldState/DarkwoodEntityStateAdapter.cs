@@ -57,8 +57,16 @@ public static class DarkwoodEntityStateAdapter
             // on the client). The corpse inventory is then corrected by the host's
             // authoritative InventoryState broadcast.
             if (ch.alive && !Flag(s.Flags, 0) && !deadCharacters.Contains(ch)) { deadCharacters.Add(ch); frozen.Remove(ch); ch.enabled = true; try { ch.die2(); } catch (Exception) { ch.gameObject.SetActive(false); } if (ch.gameObject.activeSelf) ch.enabled = false; }
-            if (!deadCharacters.Contains(ch) && frozen.Add(ch)) { ch.enabled = false; if (ch.AIpath != null) ch.AIpath.enabled = false; }
-            ch.health = s.Health; ch.Health = s.Health; ch.alive = Flag(s.Flags, 0); ch.walking = Flag(s.Flags, 3); ch.running = Flag(s.Flags, 4); ch.attacking = Flag(s.Flags, 2); ch.inBearTrap = Flag(s.Flags, 5); ch.gameObject.SetActive(Flag(s.Flags, 1)); if (immediate) { ch.transform.position = p; ch.transform.rotation = q; }
+            // A dream trigger may reactivate a proxy after the first snapshot.
+            // Animation comes from the host. Do not run local AI against a
+            // replicated attack flag without a vanilla attack descriptor.
+            if (!deadCharacters.Contains(ch))
+            {
+                frozen.Add(ch);
+                if (ch.enabled) ch.enabled = false;
+                if (ch.AIpath != null && ch.AIpath.enabled) ch.AIpath.enabled = false;
+            }
+            ch.health = s.Health; ch.Health = s.Health; ch.alive = Flag(s.Flags, 0); ch.walking = Flag(s.Flags, 3); ch.running = Flag(s.Flags, 4); ch.attacking = ch.currentAttack != null && Flag(s.Flags, 2); ch.inBearTrap = Flag(s.Flags, 5); ch.gameObject.SetActive(Flag(s.Flags, 1)); if (immediate) { ch.transform.position = p; ch.transform.rotation = q; }
             // P1-b：Host 权威驱动动画。动画名变化才 Play（避免每 tick 重启动画）；帧用反射尽力对齐（缺 API 不崩）。
             ApplyHostAnimation(ch, s);
         }
