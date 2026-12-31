@@ -68,7 +68,9 @@ public sealed partial class DarkwoodAdapterRuntime
             {
                 if (IsHost) entry.Clear(); else clientRound++;
                 loadedLocations.Clear();
-                pendingLocation = boundLocation = null;
+                // Vanilla destroys the old location four seconds later. Keep it
+                // marked as bound so it cannot acknowledge the new round.
+                pendingLocation = null;
                 log?.LogInfo($"[STORY] retry {name} -> {InstanceEntry.StoryStart(name)}");
             }
             return false;

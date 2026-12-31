@@ -25,7 +25,7 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         if (!PartyActive) return;
         var outside = Singleton<OutsideLocations>.Instance;
-        if (outside == null || outside.loading) return;
+        if (outside == null || outside.loading || Singleton<Dreams>.Instance?.switchingDream == true) return;
         var name = outside.currentLocationName;
         if (string.IsNullOrEmpty(name))
         {
@@ -54,7 +54,10 @@ public sealed partial class DarkwoodAdapterRuntime
             var id = DarkwoodEntityScanner.InstanceId(name, loc.transform, c);
             if (replication.TryGetComponent(id, out var previous))
             {
-                if (previous != null) continue;
+                // IDs include the preset and relative path. A retry can recreate
+                // that exact path while the previous Unity object still exists.
+                if (previous != null && (InstanceEntry.StoryStart(name).Length == 0 ||
+                    previous.transform.IsChildOf(loc.transform))) continue;
                 replication.UnregisterRuntimeEntity(id);
             }
             replication.RegisterBinding(WorldEntityBinding.FromComponent(id, c));
