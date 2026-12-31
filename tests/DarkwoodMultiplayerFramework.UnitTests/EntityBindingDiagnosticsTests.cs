@@ -14,6 +14,20 @@ public class EntityBindingDiagnosticsTests
         => new LocalEntityCandidate(kind, type, uid, path, name, x, y, z);
 
     [Fact]
+    public void SiblingContainersDoNotShareAFallback()
+    {
+        const string name = "desc_sub_baba_shed_roof";
+        var a = Entry(EntityKindWire.Inventory, 25121, "Inventory", ".|inventory:0", name);
+        var b = Entry(EntityKindWire.Inventory, 25121, "Inventory", ".|inventory:1", name);
+        var x = Candidate(EntityKindWire.Inventory, 25121, "Inventory", ".|inventory:0", name);
+        var y = Candidate(EntityKindWire.Inventory, 25121, "Inventory", ".|inventory:1", name);
+        var matcher = new EntityBindingMatcher();
+        Assert.Equal(2, matcher.Match(new[]{a,b}, new[]{y,x}).Bound);
+        Assert.Equal(0, matcher.Match(new[]{a}, new[]{y}).Bound);
+        Assert.Equal(0, matcher.Match(new[]{b}, new[]{x}).Bound);
+    }
+
+    [Fact]
     public void DuplicateUidTypeGroups_Detected()
     {
         var entries = new[]
