@@ -406,10 +406,10 @@ public sealed class DarkwoodMultiplayerPanel : MonoBehaviour
         address = GUILayout.TextField(address, 128);
         GUILayout.Label(L("TCP 端口", "TCP port"));
         port = GUILayout.TextField(port, 5);
-        GUILayout.Label(L("玩家名称（热加入身份，主机据此保存你的物品）", "Player name (used to restore your inventory)"));
+        GUILayout.Label(L("玩家名称", "Player name"));
         playerName = GUILayout.TextField(playerName, 64);
 
-        GUILayout.Label(L("联机人数（含主机；新生成的柜子物品倍率）", "Players including host (scales new container loot)"));
+        GUILayout.Label(L("联机人数（含主机）", "Players (including host)"));
         GUILayout.BeginHorizontal();
         for (var players = 2; players <= 8; players++)
         {

@@ -10,6 +10,30 @@ namespace DarkwoodMultiplayerFramework.UnitTests;
 public class InstanceEntryTests
 {
     [Theory]
+    [InlineData("dream_doctor_01")]
+    [InlineData("dream_doctor_02")]
+    [InlineData("dream_oneChance_01_2")]
+    public void StoryDreamSharedTrigger(string name)
+    {
+        foreach (var first in new[] {0, 1})
+        foreach (var prefix in new[] {"movie:", "dream:"})
+        {
+            var g = new InstanceEntry();
+            Assert.True(g.Vote(1, first, prefix + name, name));
+            Assert.False(g.Vote(1, 1-first, "outside:" + name, name));
+            Assert.False(g.Vote(1, 1-first, "dream:other", "other"));
+            Assert.False(g.CanEnter(new[]{1}));
+            Assert.True(g.Vote(1, 1-first, (prefix == "movie:" ? "dream:" : "movie:") + name, name));
+            Assert.Equal(prefix + name, g.Entrance);
+            Assert.True(g.CanEnter(new[]{1}));
+            Assert.False(g.CanEnter(new[]{1,2}));
+            for (int i=2; i<=7; i++) Assert.True(g.Vote(1, i, "dream:" + name, name));
+            Assert.True(g.CanEnter(Enumerable.Range(1,7).ToArray()));
+            g.Clear();
+            Assert.False(g.Vote(1, first, prefix + name, name));
+        }
+    }
+    [Theory]
     [InlineData(0, 4)]
     [InlineData(4, 0)]
     public void BothSidesMustVoteAtTheSameEntrance(int first, int second)

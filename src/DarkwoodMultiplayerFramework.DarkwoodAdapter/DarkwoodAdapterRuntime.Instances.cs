@@ -169,9 +169,18 @@ public sealed partial class DarkwoodAdapterRuntime
         else PublishEntry();
     }
 
+    private bool StoryConfirmation => entryStatus.Op == InstanceOp.Waiting &&
+        entryStatus.Count < entryStatus.Total &&
+        InstanceEntry.IsStoryDream(entryStatus.Entrance, entryStatus.Destination) &&
+        (!IsHost || !entry.HasVote(0));
+
     private void TickEntry()
     {
         TickLocationBindings();
+        if (StoryConfirmation && PartyActive && Input.GetKeyDown(KeyCode.F5) &&
+            !global::Core.Paused && Player.Instance != null && !Player.Instance.inMenu() &&
+            Singleton<Dreams>.Instance?.dreaming == false)
+            VoteEntry(entryStatus.Entrance, entryStatus.Destination);
         if (startingDream.Length != 0 || startingOutside.Length != 0)
         {
             var o = Singleton<OutsideLocations>.Instance;
@@ -274,7 +283,10 @@ public sealed partial class DarkwoodAdapterRuntime
     {
         if (entryStatus.Op != InstanceOp.Waiting || Event.current.type != EventType.Repaint) return;
         var k = Mathf.Clamp(Screen.height/900f, .85f, 1.6f);
-        var rect = new Rect((Screen.width - 78f*k)*.5f, 18f*k, 78f*k, 32f*k);
+        var prompt = StoryConfirmation
+            ? (DarkwoodMultiplayerPanel.English ? "  F5  Confirm dream" : "  F5 确认进入梦境") : "";
+        var width = (prompt.Length == 0 ? 78f : 290f) * k;
+        var rect = new Rect((Screen.width - width)*.5f, 18f*k, width, 32f*k);
         countStyle ??= new GUIStyle(GUI.skin.label) { alignment=TextAnchor.MiddleCenter, fontStyle=FontStyle.Bold };
         countStyle.normal.textColor = Color.white;
         countStyle.fontSize = Mathf.RoundToInt(20f*k);
@@ -286,7 +298,7 @@ public sealed partial class DarkwoodAdapterRuntime
             GUI.color = new Color(0,0,0,.85f);
             GUI.DrawTexture(rect, Texture2D.whiteTexture);
             GUI.color = Color.white;
-            GUI.Label(rect, $"{entryStatus.Count}/{entryStatus.Total}", countStyle);
+            GUI.Label(rect, $"{entryStatus.Count}/{entryStatus.Total}{prompt}", countStyle);
         }
         finally { GUI.color=color; GUI.depth=depth; }
     }

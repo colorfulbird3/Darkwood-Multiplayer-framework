@@ -14,9 +14,17 @@ public sealed class InstanceEntry
     public bool Waiting => Count != 0;
     public bool HasVote(int player) => votes.Contains(player);
 
+    public static bool IsStoryDream(string entrance, string destination) =>
+        (destination == "dream_doctor_01" || destination == "dream_doctor_02" ||
+         destination == "dream_oneChance_01_2") &&
+        (entrance == "movie:" + destination || entrance == "dream:" + destination);
+
     public bool Vote(int round, int player, string entrance, string destination)
     {
         if (round != Round || player < 0 || string.IsNullOrWhiteSpace(entrance)) return false;
+        // One-shot events can reach the same preset through either vanilla callback.
+        if (Waiting && Destination == destination && IsStoryDream(Entrance, destination) &&
+            IsStoryDream(entrance, destination)) entrance = Entrance;
         if (Waiting && Entrance != entrance)
         {
             // An oven may have been opened for cooking only. Never carry its
