@@ -178,11 +178,13 @@ internal static class PartyCutsceneCallbackPatch
 [HarmonyPatch(typeof(OutsideLocations), nameof(OutsideLocations.spawnLocation))]
 internal static class PartyLocationCapacityPatch
 {
-    private static void Postfix(OutsideLocations __instance, ref IEnumerator __result,
+    private static void Postfix(OutsideLocations __instance, string locationName, ref IEnumerator __result,
         System.Collections.Generic.List<Vector3> ___locationPositions)
     {
-        if (DarkwoodAdapterRuntime.Instance?.IsPartyLocation != true ||
-            __instance.actualSpawnedLocationsCount < ___locationPositions.Count) return;
+        if (__instance.actualSpawnedLocationsCount < ___locationPositions.Count) return;
+        // The host can restore a saved dream before its first peer is ready.
+        if (DarkwoodAdapterRuntime.Instance?.IsPartyLocation != true &&
+            DarkwoodMultiplayerFramework.Core.InstanceEntry.StoryStart(locationName).Length == 0) return;
         __result = Borrow(__instance, ___locationPositions, __result);
     }
 
