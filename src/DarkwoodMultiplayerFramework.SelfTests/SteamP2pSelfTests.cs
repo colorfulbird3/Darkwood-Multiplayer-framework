@@ -88,6 +88,52 @@ public static class SteamP2pSelfTests
         Require(left == peer);
     }
 
+    public static void SharedLobby()
+    {
+        var net = new FakeNetwork();
+        using var host = new HostHandshakeSession(new SteamP2pServerTransport(new FakeBackend(HostId, net)), Identity());
+        using var client = new ClientHandshakeSession(new SteamP2pClientTransport(new FakeBackend(GuestId, net)), Identity());
+        var lobby = new RoomLobby(2, "Host");
+        RoomLobby? roster = null;
+        var entered = false;
+        var peer = -1;
+        host.MaxPeers = 1;
+        host.PeerAccepted += id => { peer = id; Require(lobby.Join(id, "Steam guest")); };
+        host.PeerDisconnected += id => lobby.Leave(id);
+        host.MessageReceived += (id, e) =>
+        {
+            if (e.MessageType == ProtocolMessageType.LobbyReady) Require(lobby.SetReady(id, e.Payload));
+        };
+        client.MessageReceived += e =>
+        {
+            if (e.MessageType == ProtocolMessageType.LobbyRoster) roster = RoomLobby.Decode(e.Payload, client.PeerId);
+            if (e.MessageType == ProtocolMessageType.LobbyEnter) entered = roster?.Started == true && roster.Members[1].Ready;
+        };
+        Require(lobby.CanAcceptSteamJoin(false));
+        host.Start(17777);
+        client.Connect("steam:" + HostId, 17777);
+        Run(host, client, () => client.HandshakeComplete && peer > 0);
+        Require(!lobby.CanAcceptSteamJoin(false) && !lobby.Start());
+        host.SendMessage(peer, ProtocolMessageType.LobbyRoster, lobby.Encode());
+        Run(host, client, () => roster != null);
+        Require(roster != null && !roster.Started && !roster.Members[1].Ready);
+        foreach (byte flag in new byte[] { 1, 0, 1 })
+        {
+            client.Send(ProtocolMessageType.LobbyReady, new byte[] { flag });
+            Run(host, client, () => lobby.CanStart == (flag == 1));
+            Require(lobby.CanStart == (flag == 1) && !entered);
+        }
+        Require(lobby.Start() && !lobby.Enter(peer, false));
+        host.SendMessage(peer, ProtocolMessageType.LobbyRoster, lobby.Encode());
+        Require(lobby.Enter(peer, true) && !lobby.Enter(peer, true));
+        host.SendMessage(peer, ProtocolMessageType.LobbyEnter, Array.Empty<byte>());
+        Run(host, client, () => entered);
+        Require(entered);
+        client.Stop();
+        Run(host, client, () => lobby.Members.Count == 1);
+        Require(!lobby.CanAcceptSteamJoin(false) && lobby.CanAcceptSteamJoin(true));
+    }
+
     public static void LoopbackLargePayload()
     {
         var net = new FakeNetwork();

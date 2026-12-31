@@ -3,9 +3,10 @@
 ## 开房与加入
 
 1. 两人从 Steam 启动 Darkwood，使用相同的 DMF 测试包。确认双方各自登录不同账号并互为好友。
-2. 房主读档，在 F6 面板启用 Steam P2P，设置人数（含房主，至少 2 人），再按 F1 或点击“创建”。等待面板显示允许好友加入。
-3. 访客停在游戏主菜单，在 Steam 好友列表右键房主，选择“加入游戏”。DMF 会打开面板并完成握手、下载主机存档、绑定世界和同步快照。看到“已就绪”后再操作。
-4. 房主按 F3 可关闭房间。满员、切换场景或停止时会撤下加入入口。开房前取消 F6 的 Steam P2P 勾选，可只使用 TCP。
+2. 房主在主菜单按 F6，启用 Steam P2P，选择 2–8 人（含房主），点击“创建”或按 F1。大厅顶部显示可用连接方式。保留 TCP 时，局域网和 Steam 好友共用席位。
+3. 访客在 Steam 好友列表右键房主，选择“加入游戏”。也可以在 F6 填写 SteamID64 或主机 IP。通过握手后进入同一个大厅，确认名单并点击“准备”。在房主确认前可以取消准备。
+4. 全部访客准备后，房主点击“确认开始”，再在主菜单选择存档。若房主已在游戏内，则继续当前世界。世界加载完成、实体注册表稳定后才会发放存档。中途加入的访客也要先准备。
+5. 满员、选档及切换场景时隐藏 Steam 入口。房主按 F3 解散房间。开房前关闭 Steam P2P 可仅使用 TCP。
 
 启用后，房主的 Steam 好友都可以在有空位时申请加入。游戏使用主机权威和信任模式，请只和可信好友组队。联机时仍按面板里的玩家名称恢复访客物品，请使用稳定且互不重复的名字。
 
@@ -22,8 +23,13 @@
 
 自动测试使用内存 Steam 后端，不验证真实好友菜单、Steam 中继或跨网可达性。本机双开只验证 TCP。双账号验收应覆盖右键热加入、满员隐藏、离开后重新加入、F3 停止、章节切换和大存档同步。
 
-## Steam friend joins (isolated pre.7 build)
+## Steam friend joins · isolated pre.8 lobby build
 
-Use the same experimental build on both PCs with separate Steam accounts that are friends. Load a save on the host, enable Steam P2P in F6 and create a room. The guest can right-click the host in Steam and select **Join Game** from the main menu. A launch request waits up to 60 seconds for the menu and friend list. Retry manually after a timeout.
+Use the same experimental build and distinct names. Sign in to separate Steam accounts that are friends.
 
-Only join trusted friends. Use distinct player names. A full or loading room hides the join option. F3 closes the room. If Steam comes online late, the host retries the listener every five seconds while TCP stays active. Automated Steam tests use a simulated backend. Two-account testing is still required for the overlay, relay, and cross-network connections.
+1. At the main menu, press F6, enable Steam P2P, choose 2–8 players including the host, and create the room. TCP and Steam guests share one roster and one capacity limit.
+2. Right-click the host in Steam and choose **Join Game**, or enter the SteamID64 or LAN IP in F6. Check the roster and select **Ready**. Guests can cancel readiness before the host confirms.
+3. Once all guests are ready, the host selects **Start game**, then chooses a save. Hosting in an existing world continues that world. Save transfer waits for a stable world. Late arrivals must also ready up.
+4. Steam joins are hidden during loading and when full. F3 closes the room. Disable Steam P2P before hosting for TCP only.
+
+Only join trusted friends. A launch request waits up to 60 seconds for the menu and friend list. Automated Steam tests simulate the backend and do not verify the actual friends menu.

@@ -8,6 +8,7 @@ public enum ProtocolMessageType : ushort
     ClientHello = 1,
     ServerHello = 2,
     HandshakeReject = 3,
+    LobbyRoster = 4, LobbyReady = 5, LobbyEnter = 6,
     SaveTransferRequest = 10,
     SaveTransferManifest = 11,
     SaveTransferChunk = 12,

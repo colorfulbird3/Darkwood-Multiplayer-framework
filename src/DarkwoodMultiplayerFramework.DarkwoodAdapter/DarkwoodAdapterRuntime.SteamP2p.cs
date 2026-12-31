@@ -37,9 +37,24 @@ public sealed partial class DarkwoodAdapterRuntime
         }
     }
 
+    internal string LobbyTransportLabel
+    {
+        get
+        {
+            if (!IsHost) return UsingSteam ? "Steam P2P" : "TCP " + SessionPort;
+            var tcp = TcpListening ? "TCP " + SessionPort : "";
+            if (steamListener?.IsActive == true)
+                return (TcpListening ? tcp + "  +  " : "") + "Steam P2P";
+            if (AllowSteamFriends && !IsolatedSteamTest)
+                return tcp + SteamText("  /  Steam 等待中", "  /  Steam pending");
+            return TcpListening ? tcp : SteamText("正在监听…", "Starting…");
+        }
+    }
+
     private bool HasRoom => hostSession != null && hostSession.IsActive &&
         hostSession.ReadyPeerCount < hostSession.MaxPeers;
-    private bool HostAcceptsSteam() => !quitting && IsHost && AllowSteamFriends && HasRoom && hostRegistryStable && !registryDirty && HostWorldLoaded &&
+    private bool HostAcceptsSteam() => !quitting && IsHost && AllowSteamFriends && HasRoom &&
+        Lobby?.CanAcceptSteamJoin(HostWorldLoaded && hostRegistryStable && !registryDirty) == true &&
         steamListener?.IsActive == true && SteamUser.BLoggedOn();
 
     // Vanilla SteamManager owns SteamAPI.Init, RunCallbacks and Shutdown.
@@ -158,7 +173,7 @@ public sealed partial class DarkwoodAdapterRuntime
         {
             advertiser?.Clear();
             SteamStatus = steamListener?.IsActive != true ? SteamText("Steam 监听暂不可用，正在重试。", "Steam listener unavailable. Retrying…") :
-                !HasRoom ? SteamText("房间已满，Steam 加入入口已隐藏。", "Room full. Steam join hidden.") : SteamText("等待主机世界就绪后开放 Steam 加入。", "Waiting for the host world before opening Steam joins.");
+                !HasRoom ? SteamText("房间已满，Steam 加入入口已隐藏。", "Room full. Steam join hidden.") : SteamText("正在加载存档，世界就绪后恢复 Steam 加入。", "Loading a save. Steam joins resume when the world is ready.");
             return;
         }
         if (!advertiser!.IsAdvertising && advertiser.Advertise(steam.LocalSteamId, (ushort)SessionPort))

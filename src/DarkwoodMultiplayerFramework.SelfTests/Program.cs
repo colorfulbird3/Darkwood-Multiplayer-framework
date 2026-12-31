@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -17,6 +18,7 @@ var tests = new (string Name, Action Run)[]
     ("steam p2p connect string", SteamP2pSelfTests.ConnectString),
     ("steam p2p host advertise", SteamP2pSelfTests.HostAdvertise),
     ("steam p2p composite mapping", SteamP2pSelfTests.CompositeMapping),
+    ("steam p2p shared lobby", SteamP2pSelfTests.SharedLobby),
     ("steam p2p loopback handshake", SteamP2pSelfTests.LoopbackHandshake),
     ("steam p2p loopback large payload", SteamP2pSelfTests.LoopbackLargePayload),
     ("compatible handshake", CompatibleHandshake),
@@ -62,6 +64,7 @@ var tests = new (string Name, Action Run)[]
     ("snapshot applied roundtrip", SnapshotAppliedRoundtrip),
     ("world snapshot wire roundtrip", WorldSnapshotWireRoundtrip),
     ("world snapshot wire corruption", WorldSnapshotWireCorruption),
+    ("TCP lobby eight seats", TcpLobby),
     ("telepathy loopback handshake", TelepathyLoopbackHandshake),
     ("telepathy closed TCP port", TelepathyClosedPort),
     ("telepathy occupied IPv4 port", () => TelepathyOccupiedPort(IPAddress.Any)),
@@ -378,6 +381,89 @@ static void TelepathySilentListener()
     }
     finally { listener.Stop(); }
 }
+static void TcpLobby()
+{
+    var room = new RoomLobby(8, "房主");
+    var dll = FindTelepathy();
+    using var host = new HostHandshakeSession(new TelepathyServerTransport(dll), Identity()) { MaxPeers = 7 };
+    var port = FindFreePort();
+    var clients = Enumerable.Range(1,8).Select(i => new ClientHandshakeSession(new TelepathyClientTransport(dll), Identity())
+        { GuestKey = "访客" + i }).ToArray();
+    int rosters = 0, admitted = 0;
+    host.PeerAccepted += id =>
+    {
+        Require(host.TryGetPeerGuestKey(id, out var name));
+        Require(room.Join(id, name));
+    };
+    host.PeerDisconnected += id => room.Leave(id);
+    host.MessageReceived += (id, msg) =>
+    {
+        if (msg.MessageType == ProtocolMessageType.LobbyReady) room.SetReady(id, msg.Payload);
+    };
+    void WaitUntil(Func<bool> condition)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!condition() && timer.Elapsed.TotalSeconds < 8)
+        {
+            host.Tick();
+            foreach (var c in clients) c.Tick();
+            Thread.Sleep(2);
+        }
+        Require(condition());
+    }
+    try
+    {
+        host.Start(port);
+        foreach (var client in clients)
+        {
+            client.MessageReceived += msg =>
+            {
+                if (msg.MessageType == ProtocolMessageType.LobbyRoster)
+                {
+                    var view = RoomLobby.Decode(msg.Payload, client.PeerId);
+                    Require(view.Members.Count == 8 && view.Members[0].Name == "房主");
+                    rosters++;
+                }
+                if (msg.MessageType == ProtocolMessageType.LobbyEnter) admitted++;
+            };
+        }
+        foreach (var c in clients.Take(7)) c.Connect("127.0.0.1",port);
+        WaitUntil(() => clients.Take(7).All(c => c.HandshakeComplete));
+        Require(!room.Start() && room.Members.Count == 8);
+        clients[7].Connect("127.0.0.1",port);
+        WaitUntil(() => clients[7].LastError == "SESSION_FULL");
+        foreach (var c in clients.Take(7))
+        {
+            host.SendMessage(c.PeerId, ProtocolMessageType.LobbyRoster, room.Encode());
+            c.Send(ProtocolMessageType.LobbyReady, new byte[] { 1 });
+        }
+        WaitUntil(() => rosters == 7 && room.CanStart);
+        clients[0].Send(ProtocolMessageType.LobbyReady, new byte[] { 0 });
+        WaitUntil(() => !room.CanStart);
+        Require(!room.Start());
+        clients[0].Send(ProtocolMessageType.LobbyReady, new byte[] { 1 });
+        WaitUntil(() => room.CanStart);
+        var oldId = clients[0].PeerId;
+        clients[0].Stop();
+        WaitUntil(() => room.Members.Count == 7);
+        clients[0].Connect("127.0.0.1", port);
+        WaitUntil(() => clients[0].HandshakeComplete && room.Members.Count == 8);
+        Require(clients[0].PeerId != oldId && !room.CanStart && !room.Admitted(oldId));
+        clients[0].Send(ProtocolMessageType.LobbyReady, new byte[] { 1 });
+        WaitUntil(() => room.CanStart);
+        Require(room.Start());
+        foreach (var c in clients.Take(7))
+        {
+            Require(!room.Enter(c.PeerId, false));
+            Require(room.Enter(c.PeerId, true));
+            Require(!room.Enter(c.PeerId, true));
+            host.SendMessage(c.PeerId, ProtocolMessageType.LobbyEnter, Array.Empty<byte>());
+        }
+        WaitUntil(() => admitted == 7);
+    }
+    finally { foreach (var c in clients) c.Dispose(); }
+}
+
 static void TelepathyLoopbackHandshake() => RunTelepathyLoopback(true);
 static void TelepathyLargePayload()
 {
