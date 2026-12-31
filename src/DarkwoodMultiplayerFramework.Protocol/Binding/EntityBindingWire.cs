@@ -223,6 +223,10 @@ public sealed class EntityBindingMatcher
         var nameMatch = entry.ObjectName.Length > 0 && string.Equals(entry.ObjectName, candidate.ObjectName, StringComparison.Ordinal);
         var inRange = Distance(entry, candidate) <= PositionTolerance * PositionTolerance;
         if (uidMatch && pathMatch) return MatchLevel.A;
+        // Never resolve a missing sibling by falling back to its neighbour.
+        if (typeMatch && entry.ComponentType == "Inventory" &&
+            (entry.RelativePath.Contains("|inventory:") || candidate.RelativePath.Contains("|inventory:")) &&
+            (!pathMatch || entry.SaveableUid != candidate.SaveableUid)) return MatchLevel.None;
         if (uidMatch && inRange) return MatchLevel.B;
         if (entry.SaveableUid <= 0 && typeMatch && nameMatch && inRange) return MatchLevel.C;
         return MatchLevel.None;

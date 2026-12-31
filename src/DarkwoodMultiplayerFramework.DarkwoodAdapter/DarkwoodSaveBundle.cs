@@ -40,6 +40,20 @@ public static class DarkwoodSaveBundle
             count < keys.Count || (!story && count != keys.Count)) return data;
         var index = keys.ToList().FindIndex(k => (string?)k == room);
         if (index < 0 || (int?)ids[index] != -1) return data;
+        // Vanilla writes zero for children of an unsaved transform, but the
+        // loader expects -1 for no serialized parent. Only touch the guest copy.
+        if (story && save["savedObjs"] is Newtonsoft.Json.Linq.JArray objects &&
+            !objects.Any(obj => (int?)obj["ID"] == 0))
+        {
+            int fixedParents = 0;
+            foreach (var obj in objects)
+            {
+                if ((int?)obj["pID"] != 0) continue;
+                obj["pID"] = -1;
+                fixedParents++;
+            }
+            UnityEngine.Debug.Log($"[JOIN] normalized unsaved parents={fixedParents}");
+        }
         keys.RemoveAt(index);
         ids.RemoveAt(index);
         // Discard only the unserializable placeholder. Destroyed rooms still

@@ -54,7 +54,7 @@ public sealed class DarkwoodEntityScanner
         {
             var saveable = c.GetComponent<SaveableObject>() ?? c.GetComponentInParent<SaveableObject>();
             var uid = saveable != null && saveable.uniqueId > 0 ? saveable.uniqueId : 0L;
-            var path = saveable != null ? RelativePath(saveable.transform, c.transform) : string.Empty;
+            var path = BindingPath(saveable, c);
             var p = c.transform.position;
             list.Add(new DarkwoodMultiplayerFramework.Protocol.LocalEntityCandidate(DarkwoodEntityStateAdapter.Kind(c), c.GetType().Name, uid, path, c.name, p.x, p.y, p.z));
             comps.Add(c);
@@ -73,11 +73,18 @@ public sealed class DarkwoodEntityScanner
             if (component == null || component.gameObject == null) continue;
             var saveable = component.GetComponent<SaveableObject>() ?? component.GetComponentInParent<SaveableObject>();
             var uid = saveable != null && saveable.uniqueId > 0 ? saveable.uniqueId : 0L;
-            var path = saveable != null ? RelativePath(saveable.transform, component.transform) : string.Empty;
+            var path = BindingPath(saveable, component);
             var p = component.transform.position;
             list.Add(new DarkwoodMultiplayerFramework.Protocol.EntityBindingEntryWire(pair.Key.Value, DarkwoodEntityStateAdapter.Kind(component), component.GetType().Name, uid, path, component.name, p.x, p.y, p.z));
         }
         return list.ToArray();
+    }
+
+    private static string BindingPath(SaveableObject? owner, Component c)
+    {
+        var path = owner != null ? RelativePath(owner.transform, c.transform) : string.Empty;
+        if (c is not Inventory || c.GetComponents<Inventory>().Length < 2) return path;
+        return path + "|inventory:" + ComponentOrdinal(c).ToString(CultureInfo.InvariantCulture);
     }
 
     public EntityId ToPersistentId(Component component)
