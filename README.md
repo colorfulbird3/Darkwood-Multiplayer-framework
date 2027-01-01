@@ -2,9 +2,9 @@
 
 **作者 / Author** · [colorfulbird3](https://github.com/colorfulbird3/)
 
-DMF 为《阴暗森林》（Darkwood）提供 TCP 合作联机。玩家可以共享房主的世界、救援倒地队友，并在所有人确认后一起进入梦境。
+DMF 为《阴暗森林》（Darkwood）提供 TCP 和 Steam 好友合作联机。玩家可以共享房主的世界、救援倒地队友，并在所有人确认后一起进入梦境。
 
-DMF adds TCP co-op to Darkwood. Explore the host’s world, revive teammates and enter dreams together once everyone is ready.
+DMF adds TCP and Steam P2P co-op to Darkwood. Explore the host’s world, revive teammates and enter dreams together once everyone is ready.
 
 [GitHub Releases](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases) · [Nexus Mods](https://www.nexusmods.com/darkwood/mods/53) · [Mod DB](https://www.moddb.com/mods/darkwood-multiplayer-framework-dmf) · [截图 / Screenshots](https://www.nexusmods.com/darkwood/mods/53?tab=images)
 
@@ -16,7 +16,7 @@ DMF adds TCP co-op to Darkwood. Explore the host’s world, revive teammates and
 
 DMF 无需 DMM。想分别管理单人和联机模组时，可选用 DMM。DMM is optional and lets you switch between solo and co-op setups.
 
-[0.8.9.4-pre.8](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases/tag/v0.8.9.4-pre.8) 是预发布版。房主和访客请使用同一安装包。This is a prerelease. Everyone in the session must install the same build.
+[0.8.9.4-pre.9](https://github.com/colorfulbird3/Darkwood-Multiplayer-framework/releases/tag/v0.8.9.4-pre.9) 是预发布版。房主和访客请使用同一安装包。This is a prerelease. Everyone in the session must install the same build.
 
 ## 2–8 人大厅 / Lobby
 
@@ -43,7 +43,7 @@ Configure with F6, host with F1 or join with F2. Guests ready up before the host
 
 </details>
 
-[操作、兼容性与测试范围 / Setup, compatibility and testing](RELEASE-NOTES-0.8.9.4-pre.8.md)
+[操作、兼容性与测试范围 / Setup, compatibility and testing](RELEASE-NOTES-0.8.9.4-pre.9.md)
 
 ## What it does
 
@@ -59,7 +59,7 @@ Configure with F6, host with F1 or join with F2. Guests ready up before the host
 
 - Real two-machine testing is still incomplete.
 - Some runtime entities still rely on tolerant snapshot handling.
-- Transport is TCP only for now.
+- [Steam 好友加入 / Steam friend joins](docs/STEAM-P2P.zh-CN.md) · TCP and Steam share one lobby.
 - No wire compatibility: host and client must run the same version.
 - The codebase is still being reorganized.
 

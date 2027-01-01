@@ -23,7 +23,7 @@
 
 自动测试使用内存 Steam 后端，不验证真实好友菜单、Steam 中继或跨网可达性。本机双开只验证 TCP。双账号验收应覆盖右键热加入、满员隐藏、离开后重新加入、F3 停止、章节切换和大存档同步。
 
-## Steam friend joins · isolated pre.8 lobby build
+## Steam friend joins · pre.9
 
 Use the same experimental build and distinct names. Sign in to separate Steam accounts that are friends.
 

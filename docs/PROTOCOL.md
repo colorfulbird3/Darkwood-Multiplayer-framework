@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | TransportRegistry.ApiVersion | 1 | 本机插件契约 / Local extension contract |
 | ProtocolVersions.EnvelopeProtocol | 3 | 二进制信封协议 / Envelope protocol |
-| ProtocolVersions.Framework | 0.8.9.19-lobby.1 | 握手框架协议 / Handshake protocol |
+| ProtocolVersions.Framework | 0.8.9.19-story.1 | 握手框架协议 / Handshake protocol |
 
 [协议常量 / Constants](../src/DarkwoodMultiplayerFramework.Protocol/Common/ReplicationProtocol.cs) 与发布标签独立。即使版本菜单显示相同，构建也可能不同。扩展 API v1 不增加网络消息或握手字段。
 
